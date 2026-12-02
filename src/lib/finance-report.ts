@@ -19,7 +19,8 @@ export interface FinanceReportFilters {
     status?: string;    // one of FINANCE_STATUSES
     category?: string;  // budget category
     vendorId?: number;  // registered vendor (Finance's choice, else the memo's vendor)
-    createdBy?: number; // only memos raised by this user (staff dashboard)
+    createdBy?: number; // only memos raised by this user (staff dashboard, staff filter)
+    department?: string; // department the memo was raised from
 }
 
 export interface FinanceObligation {
@@ -29,6 +30,9 @@ export interface FinanceObligation {
     title: string;
     department: string | null;
     category: string;
+    /** staff member who raised (requested) the memo */
+    initiatedBy: string;
+    createdBy: number;
     payee: string | null;
     vendorId: number | null;
     status: string;
@@ -107,6 +111,7 @@ function cleanFilters(f: FinanceReportFilters): FinanceReport['filters'] {
         to: f.to && DATE_RE.test(f.to) ? f.to : '',
         status: f.status && (FINANCE_STATUSES as readonly string[]).includes(f.status) ? f.status : '',
         category: (f.category || '').trim().slice(0, 120),
+        department: (f.department || '').trim().slice(0, 120),
     };
 }
 
@@ -127,6 +132,7 @@ export async function getFinanceReport(input: FinanceReportFilters = {}): Promis
     }
     if (filters.vendorId) { where.push('COALESCE(fp.vendor_id, m.vendor_id) = ?'); params.push(filters.vendorId); }
     if (filters.createdBy) { where.push('m.created_by = ?'); params.push(filters.createdBy); }
+    if (filters.department) { where.push(`COALESCE(NULLIF(m.department, ''), 'Unspecified') = ?`); params.push(filters.department); }
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
 
     // The memo rows and the category list are independent: fetch both at once
@@ -134,13 +140,16 @@ export async function getFinanceReport(input: FinanceReportFilters = {}): Promis
         SELECT fp.id AS processing_id, fp.status, fp.total_amount, fp.created_at AS routed_at,
                COALESCE(NULLIF(fp.payee_name, ''), v.vendor_name) AS payee_name,
                v.vendor_id, v.vendor_name,
-               m.uuid, m.reference_number, m.title, m.department,
+               m.uuid, m.reference_number, m.title, m.department, m.created_by,
+               COALESCE(CONCAT(hs.FirstName, ' ', IFNULL(CONCAT(hs.MiddleName, ' '), ''), hs.Surname), u.username) AS initiated_by,
                COALESCE(NULLIF(CASE WHEN bi.budget_category = 'Others' THEN bi.other_category ELSE bi.budget_category END, ''), 'Uncategorised') AS category,
                (SELECT SUM(bit.total) FROM memo_budget_items bit WHERE bit.memo_id = m.id) AS budget_total,
                (SELECT COALESCE(SUM(p.amount), 0) FROM memo_finance_payments p WHERE p.processing_id = fp.id) AS paid_amount,
                (SELECT COUNT(*) FROM memo_finance_payments p WHERE p.processing_id = fp.id) AS payment_count
         FROM memo_finance_processing fp
         JOIN memos m ON m.id = fp.memo_id
+        LEFT JOIN memo_system_users u ON u.id = m.created_by
+        LEFT JOIN hr_staff hs ON hs.StaffID = u.staff_id
         LEFT JOIN memo_budget_info bi ON bi.memo_id = m.id
         LEFT JOIN inventory_vendor v ON v.vendor_id = COALESCE(fp.vendor_id, m.vendor_id)
         ${whereSql}
@@ -216,6 +225,8 @@ export async function getFinanceReport(input: FinanceReportFilters = {}): Promis
             title: r.title,
             department: r.department,
             category: r.category,
+            initiatedBy: r.initiated_by || 'Unknown staff',
+            createdBy: Number(r.created_by),
             payee: r.payee_name,
             vendorId: r.vendor_id ? Number(r.vendor_id) : null,
             status: r.status,

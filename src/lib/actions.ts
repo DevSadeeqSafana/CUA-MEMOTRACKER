@@ -2623,6 +2623,17 @@ export async function getAccountantFinanceMemos(statusFilter?: string) {
             ORDER BY fp.created_at DESC
         `, params) as any[];
 
+        // Imprest flags, fetched separately so the queue still loads before the imprest migration
+        const imprestRows = await (query(`
+            SELECT i.processing_id, (SELECT COUNT(*) FROM memo_imprest_expenses e WHERE e.imprest_id = i.id) AS expense_count
+            FROM memo_imprests i
+        `) as Promise<any[]>).catch(() => [] as any[]);
+        const imprestByProcessing = new Map(imprestRows.map(r => [Number(r.processing_id), Number(r.expense_count) || 0]));
+        for (const m of memos) {
+            m.is_imprest = imprestByProcessing.has(Number(m.processing_id));
+            m.imprest_expense_count = imprestByProcessing.get(Number(m.processing_id)) ?? 0;
+        }
+
         return { success: true, memos };
     } catch (error: any) {
         console.error('getAccountantFinanceMemos Error:', error);
@@ -2647,6 +2658,11 @@ export type FinanceProcessingInput = {
     totalAmount?: number | string | null;
     /** Optional payment being made now. */
     payment?: { amount?: number | string | null; note?: string } | null;
+    /**
+     * Mark (true) or unmark (false) the memo as imprest: money advanced to the staff member
+     * who raised it, who then records how it was spent. Omit to leave it unchanged.
+     */
+    imprest?: boolean;
 };
 
 // Money is handled in kobo (integers) to avoid rounding errors.
@@ -2796,6 +2812,34 @@ export async function updateFinanceMemoProcessingStatus(processingId: number, in
         else if (requestedStatus === 'Partially Paid') finalStatus = 'In Progress';
         else finalStatus = requestedStatus;
 
+        // Imprest flag (only touched when the Accountant changed it, so the queue keeps
+        // working before the imprest migration has been run)
+        let imprestMarked = false;
+        if (input.imprest === true || input.imprest === false) {
+            const [impRows] = await connection.execute(`
+                SELECT i.id, (SELECT COUNT(*) FROM memo_imprest_expenses e WHERE e.imprest_id = i.id) AS expense_count
+                FROM memo_imprests i WHERE i.processing_id = ? FOR UPDATE
+            `, [processingId]) as any[];
+            const existing = impRows[0];
+            if (input.imprest && !existing) {
+                if (finalStatus === 'Rejected') {
+                    await connection.rollback();
+                    return { success: false, error: 'A rejected memo cannot be marked as imprest.' };
+                }
+                await connection.execute(
+                    'INSERT INTO memo_imprests (memo_id, processing_id, holder_id, marked_by) VALUES (?, ?, ?, ?)',
+                    [record.memo_id, processingId, record.created_by, userId]
+                );
+                imprestMarked = true;
+            } else if (!input.imprest && existing) {
+                if (Number(existing.expense_count) > 0) {
+                    await connection.rollback();
+                    return { success: false, error: 'The holder has already recorded spending against this imprest, so it cannot be unmarked.' };
+                }
+                await connection.execute('DELETE FROM memo_imprests WHERE id = ?', [existing.id]);
+            }
+        }
+
         const isFinal = finalStatus === 'Processed' || finalStatus === 'Rejected';
         // The memo's main voucher number is its first payment's PV
         const mainVoucher = record.voucher_number || newVoucher || null;
@@ -2829,6 +2873,9 @@ export async function updateFinanceMemoProcessingStatus(processingId: number, in
             message += ` ${formatNaira(payKobo!)} was paid (Payment Voucher ${newVoucher}).`;
             if (effectiveTotal - paidKobo > 0) message += ` ${formatNaira(effectiveTotal - paidKobo)} is left to be settled later.`;
         }
+        if (imprestMarked) {
+            message += ' It has been marked as imprest: open the memo and record each expense you pay from it.';
+        }
         await connection.execute(
             'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
             [record.created_by, record.memo_id, message]
@@ -2847,6 +2894,7 @@ export async function updateFinanceMemoProcessingStatus(processingId: number, in
             payment: paying ? { amount: koboToNaira(payKobo!), voucherNumber: newVoucher, note: paymentNote || null } : null,
             paidSoFar: koboToNaira(paidKobo),
             balance: koboToNaira(Math.max(effectiveTotal - paidKobo, 0)),
+            imprest: input.imprest ?? undefined,
             bankName: bankName || null,
             accountName: accountName || null,
             accountNumber: accountNumber ? `******${accountNumber.slice(-4)}` : null
@@ -2866,6 +2914,8 @@ export async function updateFinanceMemoProcessingStatus(processingId: number, in
 
         revalidatePath('/dashboard/accountant');
         revalidatePath('/dashboard/vendors');
+        revalidatePath('/dashboard/vendor-report');
+        revalidatePath('/dashboard/imprest');
         revalidatePath(`/dashboard/memos/${record.uuid}`);
         revalidatePath('/dashboard/tasks');
         revalidatePath('/dashboard');

@@ -2,10 +2,10 @@ export const dynamic = 'force-dynamic';
 
 import Link from 'next/link';
 import { auth } from '@/auth';
-import { AlertCircle, Landmark, Wallet, CheckCircle2, Clock, Receipt, Hourglass, Filter } from 'lucide-react';
+import { AlertCircle, Landmark, Wallet, CheckCircle2, Clock, Receipt, Hourglass, Filter, FileDown, FileSpreadsheet, FileText } from 'lucide-react';
 import { cn, formatDate } from '@/lib/utils';
-import { canViewFinanceReports, getFinanceReport, FINANCE_STATUSES, type FinanceBreakdownRow } from '@/lib/finance-report';
-import FinanceExportButton from '@/components/reports/FinanceExportButton';
+import { canViewFinanceReports, FINANCE_STATUSES, type FinanceBreakdownRow } from '@/lib/finance-report';
+import { getExpenseReport, getActiveSemester, expenseReportQuery, todayLagos, lagosDay } from '@/lib/expense-report';
 
 export const metadata = {
     title: 'Finance Reports | CUA Memo System',
@@ -74,7 +74,7 @@ function BreakdownTable({ rows, labelHeading, empty }: { rows: FinanceBreakdownR
 export default async function FinanceReportsPage({
     searchParams,
 }: {
-    searchParams: Promise<{ from?: string; to?: string; status?: string; category?: string }>;
+    searchParams: Promise<{ from?: string; to?: string; status?: string; category?: string; department?: string; staff?: string }>;
 }) {
     const session = await auth();
     if (!session?.user) return null;
@@ -92,9 +92,30 @@ export default async function FinanceReportsPage({
         );
     }
 
-    const report = await getFinanceReport(await searchParams);
+    const [expense, activeSemester] = await Promise.all([getExpenseReport(await searchParams), getActiveSemester()]);
+    const report = expense.finance;
     const { kpis, filters } = report;
-    const isFiltered = Boolean(filters.from || filters.to || filters.status || filters.category);
+    const isFiltered = Boolean(filters.from || filters.to || filters.status || filters.category || filters.department || filters.createdBy);
+    const exportQuery = expenseReportQuery(filters);
+    const exportHref = (format: string) => `/api/finance-reports/export?format=${format}${exportQuery ? `&${exportQuery}` : ''}`;
+
+    // Date shortcuts: they keep the other filters
+    const today = todayLagos();
+    const [ty, tm] = today.split('-').map(Number);
+    const ymd = (y: number, m: number, d: number) => `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    const lastMonthEnd = new Date(Date.UTC(ty, tm - 1, 0));
+    const presets = [
+        { label: 'This month', from: ymd(ty, tm, 1), to: today },
+        { label: 'Last month', from: ymd(lastMonthEnd.getUTCFullYear(), lastMonthEnd.getUTCMonth() + 1, 1), to: ymd(lastMonthEnd.getUTCFullYear(), lastMonthEnd.getUTCMonth() + 1, lastMonthEnd.getUTCDate()) },
+        ...(activeSemester ? [{ label: `This semester (${activeSemester.label})`, from: activeSemester.from, to: activeSemester.to < today ? activeSemester.to : today }] : []),
+        { label: 'This year', from: ymd(ty, 1, 1), to: today },
+    ];
+    const presetHref = (from: string, to: string) => {
+        const q = new URLSearchParams(exportQuery);
+        q.set('from', from);
+        q.set('to', to);
+        return `/dashboard/finance-reports?${q.toString()}`;
+    };
     const maxMonth = Math.max(0, ...report.paymentsByMonth.map(m => m.amount));
 
     const kpiCards = [
@@ -132,11 +153,29 @@ export default async function FinanceReportsPage({
                         <p className="text-xs text-slate-500 font-medium">Payments made, amounts expected and outstanding obligations on finance memos.</p>
                     </div>
                 </div>
-                <FinanceExportButton rows={report.obligations} />
+                <div className="flex flex-wrap gap-2">
+                    {[
+                        { format: 'pdf', label: 'PDF', icon: FileDown, primary: true },
+                        { format: 'xlsx', label: 'Excel', icon: FileSpreadsheet, primary: false },
+                        { format: 'csv', label: 'CSV', icon: FileText, primary: false },
+                    ].map(b => (
+                        <a
+                            key={b.format}
+                            href={exportHref(b.format)}
+                            {...(b.format === 'pdf' ? { target: '_blank', rel: 'noopener' } : { download: '' })}
+                            className={cn(
+                                'flex items-center gap-2 px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-colors',
+                                b.primary ? 'bg-[#0b2a5b] hover:bg-[#1a5aa6] text-white shadow-md' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                            )}
+                        >
+                            <b.icon size={13} /> {b.label}
+                        </a>
+                    ))}
+                </div>
             </div>
 
             {/* Filters */}
-            <form method="GET" className="bg-white border border-slate-200 rounded-xl shadow-sm p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+            <form method="GET" className="bg-white border border-slate-200 rounded-xl shadow-sm p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
                 <label className="space-y-1 min-w-0">
                     <span className="block text-[9px] font-black uppercase tracking-widest text-slate-400">Sent to Accountant from</span>
                     <input type="date" name="from" defaultValue={filters.from} className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 outline-none" />
@@ -153,10 +192,24 @@ export default async function FinanceReportsPage({
                     </select>
                 </label>
                 <label className="space-y-1 min-w-0">
-                    <span className="block text-[9px] font-black uppercase tracking-widest text-slate-400">Budget category</span>
+                    <span className="block text-[9px] font-black uppercase tracking-widest text-slate-400">Expense type</span>
                     <select name="category" defaultValue={filters.category} className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 outline-none">
-                        <option value="">All categories</option>
-                        {report.categories.map(c => <option key={c} value={c}>{c}</option>)}
+                        <option value="">All expense types</option>
+                        {expense.options.categories.map(c => <option key={c} value={c}>{c}</option>)}
+                    </select>
+                </label>
+                <label className="space-y-1 min-w-0">
+                    <span className="block text-[9px] font-black uppercase tracking-widest text-slate-400">Department</span>
+                    <select name="department" defaultValue={filters.department} className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 outline-none">
+                        <option value="">All departments</option>
+                        {expense.options.departments.map(d => <option key={d} value={d}>{d}</option>)}
+                    </select>
+                </label>
+                <label className="space-y-1 min-w-0">
+                    <span className="block text-[9px] font-black uppercase tracking-widest text-slate-400">Staff member</span>
+                    <select name="staff" defaultValue={filters.createdBy ? String(filters.createdBy) : ''} className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 outline-none">
+                        <option value="">All staff</option>
+                        {expense.options.staff.map(st => <option key={st.id} value={st.id}>{st.name}</option>)}
                     </select>
                 </label>
                 <div className="flex gap-2">
@@ -169,7 +222,38 @@ export default async function FinanceReportsPage({
                         </Link>
                     )}
                 </div>
+                <div className="sm:col-span-2 lg:col-span-4 flex flex-wrap items-center gap-2 pt-1">
+                    <span className="text-[9px] font-black uppercase tracking-widest text-slate-400">Quick dates:</span>
+                    {presets.map(pr => (
+                        <Link
+                            key={pr.label}
+                            href={presetHref(pr.from, pr.to)}
+                            className={cn(
+                                'px-2.5 py-1 rounded-full border text-[10px] font-bold transition-colors',
+                                filters.from === pr.from && filters.to === pr.to ? 'bg-[#0b2a5b] border-[#0b2a5b] text-white' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                            )}
+                        >
+                            {pr.label}
+                        </Link>
+                    ))}
+                </div>
             </form>
+
+            {/* Report heading: what this report covers, as printed on the exports */}
+            <section className="bg-white border border-slate-200 rounded-xl shadow-sm p-5">
+                <p className="text-[10px] font-black uppercase tracking-[0.2em] text-[#e3ac3a]">Expense Report by Category</p>
+                <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1">
+                    <p className="text-sm text-slate-600"><span className="font-black text-[#0b2a5b]">Period:</span> {expense.period.label}</p>
+                    <p className="text-sm text-slate-600"><span className="font-black text-[#0b2a5b]">Semester:</span> {expense.semester}</p>
+                </div>
+                <div className="mt-3 flex flex-wrap gap-2">
+                    {expense.applied.map(a => (
+                        <span key={a.label} className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[10px] font-semibold text-slate-600">
+                            <span className="font-black uppercase tracking-widest text-slate-400">{a.label}:</span> {a.value}
+                        </span>
+                    ))}
+                </div>
+            </section>
 
             {/* Headline KPIs */}
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -255,23 +339,113 @@ export default async function FinanceReportsPage({
                 </SectionCard>
             </div>
 
-            {/* Category + department */}
+            {/* Expenses grouped by category */}
+            <SectionCard
+                title="Expenses by Category"
+                subtitle={`${expense.totals.count} memo(s) in ${expense.groups.length} expense type(s)${expense.excludesRejected ? '; rejected memos are not included' : ''}. Dates are when each memo was sent to the Accountant.`}
+            >
+                {expense.groups.length === 0 ? (
+                    <p className="px-5 py-8 text-center text-xs text-slate-400 font-medium">No expenses match these filters.</p>
+                ) : (
+                    <>
+                        <div className="overflow-x-auto border-b border-slate-100">
+                            <table className="w-full text-left">
+                                <thead className="bg-slate-50/60">
+                                    <tr>
+                                        <th className={th}>Expense type</th>
+                                        <th className={cn(th, 'text-center')}>Memos</th>
+                                        <th className={cn(th, 'text-right')}>Amount</th>
+                                        <th className={cn(th, 'text-right')}>Amount paid</th>
+                                        <th className={cn(th, 'text-right')}>Balance</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100">
+                                    {expense.groups.map(g => (
+                                        <tr key={g.category}>
+                                            <td className={cn(td, 'whitespace-normal')}><a href={`#cat-${encodeURIComponent(g.category)}`} className="text-[#0b2a5b] hover:underline">{g.category}</a></td>
+                                            <td className={cn(td, 'text-center')}>{g.lines.length}</td>
+                                            <td className={cn(td, 'text-right')}>{formatNGN(g.amount)}</td>
+                                            <td className={cn(td, 'text-right text-emerald-700')}>{formatNGN(g.paid)}</td>
+                                            <td className={cn(td, 'text-right text-violet-700')}>{formatNGN(g.balance)}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                                <tfoot className="bg-slate-50 border-t-2 border-slate-200">
+                                    <tr>
+                                        <td className={cn(td, 'font-black text-[#0b2a5b]')}>Grand total</td>
+                                        <td className={cn(td, 'text-center font-black')}>{expense.totals.count}</td>
+                                        <td className={cn(td, 'text-right font-black')}>{formatNGN(expense.totals.amount)}</td>
+                                        <td className={cn(td, 'text-right font-black text-emerald-700')}>{formatNGN(expense.totals.paid)}</td>
+                                        <td className={cn(td, 'text-right font-black text-violet-700')}>{formatNGN(expense.totals.balance)}</td>
+                                    </tr>
+                                </tfoot>
+                            </table>
+                        </div>
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-left">
+                                <thead className="bg-slate-50/60">
+                                    <tr>
+                                        <th className={th}>Date</th>
+                                        <th className={th}>Memo</th>
+                                        <th className={th}>Requested by</th>
+                                        <th className={th}>Department</th>
+                                        <th className={th}>Status</th>
+                                        <th className={cn(th, 'text-right')}>Amount</th>
+                                        <th className={cn(th, 'text-right')}>Amount paid</th>
+                                    </tr>
+                                </thead>
+                                {expense.groups.map(g => (
+                                    <tbody key={g.category} id={`cat-${encodeURIComponent(g.category)}`} className="divide-y divide-slate-100 border-t border-slate-200">
+                                        <tr className="bg-[#0b2a5b]/[0.04]">
+                                            <td colSpan={7} className="px-4 py-2.5 text-xs font-black text-[#0b2a5b]">
+                                                {g.category} <span className="ml-2 text-[10px] font-semibold text-slate-400">{g.lines.length} memo(s)</span>
+                                            </td>
+                                        </tr>
+                                        {g.lines.map(l => (
+                                            <tr key={l.processingId} className="hover:bg-slate-50/60">
+                                                <td className={cn(td, 'text-slate-500')}>{formatDate(`${lagosDay(l.date)}T12:00:00`)}</td>
+                                                <td className="px-4 py-3 min-w-[14rem]">
+                                                    <Link href={`/dashboard/memos/${l.uuid}`} className="text-xs font-black text-[#0b2a5b] hover:text-[#1a5aa6] hover:underline break-words">{l.title}</Link>
+                                                    <p className="text-[10px] font-mono text-slate-400 mt-0.5">{l.reference || '—'}</p>
+                                                </td>
+                                                <td className={cn(td, 'whitespace-normal min-w-[9rem]')}>{l.initiatedBy}</td>
+                                                <td className={cn(td, 'whitespace-normal min-w-[8rem] text-slate-500')}>{l.department}</td>
+                                                <td className="px-4 py-3"><span className={statusBadge(l.status)}>{l.status}</span></td>
+                                                <td className={cn(td, 'text-right')}>{formatNGN(l.amount)}</td>
+                                                <td className={cn(td, 'text-right text-emerald-700')}>{formatNGN(l.paid)}</td>
+                                            </tr>
+                                        ))}
+                                        <tr className="bg-slate-50">
+                                            <td colSpan={5} className={cn(td, 'font-black text-[#0b2a5b]')}>Total: {g.category}</td>
+                                            <td className={cn(td, 'text-right font-black')}>{formatNGN(g.amount)}</td>
+                                            <td className={cn(td, 'text-right font-black text-emerald-700')}>{formatNGN(g.paid)}</td>
+                                        </tr>
+                                    </tbody>
+                                ))}
+                            </table>
+                        </div>
+                    </>
+                )}
+            </SectionCard>
+
+            {/* Department + vendor */}
             <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-                <SectionCard title="By Budget Category">
-                    <BreakdownTable rows={report.byCategory} labelHeading="Category" empty="No active finance memos." />
-                </SectionCard>
                 <SectionCard title="By Department">
                     <BreakdownTable rows={report.byDepartment} labelHeading="Department" empty="No active finance memos." />
                 </SectionCard>
+                <SectionCard
+                    title="By Vendor"
+                    subtitle="Invoice amount, amount paid and balance owed to each registered vendor"
+                    action={
+                        <div className="flex gap-4">
+                            <Link href="/dashboard/vendor-report" className="text-[10px] font-black uppercase tracking-widest text-[#1a5aa6] hover:underline">Vendor report</Link>
+                            <Link href="/dashboard/vendors" className="text-[10px] font-black uppercase tracking-widest text-[#1a5aa6] hover:underline">Manage vendors</Link>
+                        </div>
+                    }
+                >
+                    <BreakdownTable rows={report.byVendor} labelHeading="Vendor" empty="No active finance memos." />
+                </SectionCard>
             </div>
-
-            <SectionCard
-                title="By Vendor"
-                subtitle="Invoice amount, amount paid and balance owed to each registered vendor"
-                action={<Link href="/dashboard/vendors" className="text-[10px] font-black uppercase tracking-widest text-[#1a5aa6] hover:underline">Manage vendors</Link>}
-            >
-                <BreakdownTable rows={report.byVendor} labelHeading="Vendor" empty="No active finance memos." />
-            </SectionCard>
 
             {/* Outstanding obligations */}
             <SectionCard
@@ -286,6 +460,7 @@ export default async function FinanceReportsPage({
                             <thead className="bg-slate-50/60">
                                 <tr>
                                     <th className={th}>Memo</th>
+                                    <th className={th}>Requested by</th>
                                     <th className={th}>Payee</th>
                                     <th className={th}>Status</th>
                                     <th className={cn(th, 'text-right')}>Expected</th>
@@ -300,6 +475,10 @@ export default async function FinanceReportsPage({
                                         <td className="px-4 py-3 min-w-[14rem]">
                                             <Link href={`/dashboard/memos/${o.uuid}`} className="text-xs font-black text-[#0b2a5b] hover:text-[#1a5aa6] hover:underline break-words">{o.title}</Link>
                                             <p className="text-[10px] font-mono text-slate-400 mt-0.5">{o.reference || '—'}</p>
+                                        </td>
+                                        <td className={cn(td, 'whitespace-normal min-w-[8rem]')}>
+                                            {o.initiatedBy}
+                                            {o.department && <p className="text-[10px] font-semibold text-slate-400">{o.department}</p>}
                                         </td>
                                         <td className={cn(td, 'whitespace-normal min-w-[8rem]')}>{o.payee || <span className="text-slate-300">Not set</span>}</td>
                                         <td className="px-4 py-3"><span className={statusBadge(o.status)}>{o.status}</span></td>

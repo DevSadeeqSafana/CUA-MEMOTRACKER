@@ -194,3 +194,11 @@ a.memo-ref:hover {
 /* Collapsed desktop sidebar (icons only). Set on <html data-sidebar="collapsed">
    by the dashboard layout script and the sidebar toggle; remembered per browser. */
 @custom-variant sb-collapsed (&:where([data-sidebar=collapsed], [data-sidebar=collapsed] *));
+
+/* Printing a report (e.g. a single-vendor report): only the page content */
+@media print {
+  aside, main > header, .md\:hidden.fixed { display: none !important; }
+  main { padding: 0 !important; height: auto !important; overflow: visible !important; background: #fff !important; }
+  body, .min-h-screen { overflow: visible !important; background: #fff !important; }
+  .shadow-sm, .shadow-md { box-shadow: none !important; }
+}

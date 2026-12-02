@@ -37,6 +37,9 @@ import { getRecipients, getManagers, getConsultations, isCurrentUserApproverGrou
 import MemoRepliesThread, { MemoReplyButton } from '@/components/memos/MemoReplies';
 import CommentContent from '@/components/memos/CommentContent';
 import { getVendorOption } from '@/lib/vendor-data';
+import { getImprestForMemo } from '@/lib/imprest';
+import { canViewFinanceReports } from '@/lib/finance-report';
+import ImprestPanel from '@/components/memos/ImprestPanel';
 
 export default async function MemoDetailsPage({
     params,
@@ -74,6 +77,7 @@ export default async function MemoDetailsPage({
     const [
         budgetItems, attachments, approvals, financeProcessing, allRecipients, routingLogs,
         financePayments, memoVendor, isApproverGroupMember, consultations, replies, isReplyParticipant, auditEvents,
+        imprest,
     ] = await Promise.all([
         // Budget items (budget memos)
         query(
@@ -151,6 +155,8 @@ export default async function MemoDetailsPage({
         getMemoReplies(memo.id),
         isMemoReplyParticipant(memo.id),
         loadMemoAuditTrail(memo.id),
+        // Imprest the Accountant marked on this memo, if any
+        getImprestForMemo(memo.id),
     ]);
 
     const budgetGrandTotal = budgetItems.reduce((acc, item) => acc + (parseFloat(item.total) || 0), 0);
@@ -214,6 +220,12 @@ export default async function MemoDetailsPage({
     const userRoles: string[] = (session?.user as any)?.role || [];
     const isAdmin = userRoles.includes('Administrator');
     const canAddAttachment = isCreator || isRecipient || isApprover || isAdmin;
+
+    // Imprest: the holder and Finance see it; the holder (and the Accountant / admins) record spending
+    const isImprestHolder = !!imprest && imprest.holderId === currentUserId;
+    const isFinanceManager = userRoles.includes('Accountant') || isAdmin
+        || String(session.user.email || '').toLowerCase().includes('chidi.ojiako');
+    const showImprest = !!imprest && (isImprestHolder || canViewFinanceReports(session));
 
     const toRecipients = allRecipients.filter((r: any) => r.recipient_type === 'To');
     const ccRecipients = allRecipients.filter((r: any) => r.recipient_type === 'CC');
@@ -395,6 +407,10 @@ export default async function MemoDetailsPage({
                         </div>
                     )}
                 </section>
+            )}
+
+            {showImprest && imprest && (
+                <ImprestPanel imprest={imprest} isHolder={isImprestHolder} canRecord={isImprestHolder || isFinanceManager} />
             )}
 
             {/* Rejection banner — only visible to creator when memo needs editing */}

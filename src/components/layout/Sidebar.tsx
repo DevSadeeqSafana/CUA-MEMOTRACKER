@@ -21,6 +21,8 @@ import {
     Users,
     Receipt,
     Building2,
+    ClipboardList,
+    HandCoins,
     ChevronsLeft,
     ChevronsRight
 } from 'lucide-react';
@@ -103,6 +105,8 @@ export default function Sidebar({ userRoles }: { userRoles: string[] }) {
         { href: '/dashboard/tasks?folder=inbox', label: 'Inbox', icon: Inbox, roles: [], badgeKey: 'inbox' as const },
         { href: '/dashboard/accountant', label: 'Finance Queue', icon: Landmark, roles: ['Accountant', 'Administrator'], badgeKey: 'accountant_queue' as const },
         { href: '/dashboard/finance-reports', label: 'Finance Reports', icon: Receipt, roles: ['Accountant', 'Administrator', 'VC'] },
+        { href: '/dashboard/vendor-report', label: 'Vendor Report', icon: ClipboardList, roles: ['Accountant', 'Administrator', 'VC'] },
+        { href: '/dashboard/imprest', label: 'Imprest', icon: HandCoins, roles: [] },
         { href: '/dashboard/vendors', label: 'Vendors', icon: Building2, roles: [] },
         { href: '/dashboard/tasks?folder=important', label: 'Important', icon: Star, roles: [], badgeKey: 'important' as const },
         { href: '/dashboard/tasks?folder=actions', label: 'Action Queue', icon: AlertCircle, roles: [], badgeKey: 'actions' as const },

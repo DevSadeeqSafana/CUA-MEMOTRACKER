@@ -108,6 +108,8 @@ export default function AccountantProcessingView({ initialMemos }: AccountantPro
     const [totalAmount, setTotalAmount] = useState<string>('');
     const [payAmount, setPayAmount] = useState<string>('');
     const [paymentNote, setPaymentNote] = useState<string>('');
+    // Imprest: money advanced to the requester, who then records how it was spent
+    const [isImprest, setIsImprest] = useState<boolean>(false);
     const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
     // Calculate Summary Stats
@@ -173,6 +175,7 @@ export default function AccountantProcessingView({ initialMemos }: AccountantPro
         setTotalAmount(total > 0 ? String(total) : '');
         setPayAmount('');
         setPaymentNote('');
+        setIsImprest(Boolean(memo.is_imprest));
     };
 
     // ── Derived values for the open memo ──
@@ -237,6 +240,8 @@ export default function AccountantProcessingView({ initialMemos }: AccountantPro
                 payee: { name: payeeName, address: payeeAddress, vendorId: payeeVendor?.id ?? null },
                 totalAmount: totalAmount === '' ? null : totalAmount,
                 payment: paying ? { amount: payAmount, note: paymentNote } : null,
+                // Only sent when changed
+                ...(isImprest !== Boolean(activeModalMemo.is_imprest) ? { imprest: isImprest } : {}),
             });
 
             if (res.success) {
@@ -470,6 +475,11 @@ export default function AccountantProcessingView({ initialMemos }: AccountantPro
                                                     {memo.category && (
                                                         <span className="text-[10px] font-semibold text-slate-400 mt-0.5">
                                                             Category: {memo.category}
+                                                        </span>
+                                                    )}
+                                                    {memo.is_imprest && (
+                                                        <span className="mt-1 w-fit rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[9px] font-black uppercase tracking-widest text-amber-700">
+                                                            Imprest
                                                         </span>
                                                     )}
                                                 </div>
@@ -879,6 +889,35 @@ export default function AccountantProcessingView({ initialMemos }: AccountantPro
                                         </div>
                                     )}
                                 </div>
+                            </div>
+
+                            {/* ── Imprest ── */}
+                            <div className="mt-6 pt-6 border-t border-slate-100">
+                                <label className={cn(
+                                    'flex items-start gap-3 rounded-xl border px-4 py-3 transition-colors',
+                                    isImprest ? 'border-amber-300 bg-amber-50/70' : 'border-slate-200 bg-white hover:bg-slate-50',
+                                    activeModalMemo.imprest_expense_count > 0 ? 'cursor-not-allowed' : 'cursor-pointer'
+                                )}>
+                                    <input
+                                        type="checkbox"
+                                        checked={isImprest}
+                                        disabled={activeModalMemo.imprest_expense_count > 0}
+                                        onChange={e => setIsImprest(e.target.checked)}
+                                        className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-[#0b2a5b]"
+                                    />
+                                    <span className="min-w-0">
+                                        <span className="block text-xs font-bold text-slate-800 uppercase tracking-wider">Mark as imprest</span>
+                                        <span className="block text-[11px] font-medium text-slate-500 mt-0.5">
+                                            The money paid on this memo is an advance to {activeModalMemo.creator_name || 'the requester'}.
+                                            They will record each expense against it, and it appears in the Imprest report.
+                                        </span>
+                                        {activeModalMemo.imprest_expense_count > 0 && (
+                                            <span className="block text-[11px] font-bold text-amber-700 mt-1">
+                                                {activeModalMemo.imprest_expense_count} expense(s) already recorded, so this cannot be unmarked.
+                                            </span>
+                                        )}
+                                    </span>
+                                </label>
                             </div>
 
                             {/* ── Full width: status and notes ── */}
