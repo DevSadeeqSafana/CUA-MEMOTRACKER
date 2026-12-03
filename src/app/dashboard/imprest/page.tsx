@@ -7,6 +7,9 @@ import { cn } from '@/lib/utils';
 import { canViewFinanceReports } from '@/lib/finance-report';
 import { getImprestReport, getImprestsForHolder, type ImprestReport } from '@/lib/imprest';
 import ImprestReportTable, { ImprestBreakdown } from '@/components/reports/ImprestReportTable';
+import ImprestHeadsReportSection from '@/components/reports/ImprestHeadsReportSection';
+import { academicSession, getImprestHeadsReport, type HeadsReport } from '@/lib/imprest-heads-report';
+import { getActiveSemester, todayLagos } from '@/lib/expense-report';
 
 export const metadata = {
     title: 'Imprest | CUA Memo System',
@@ -34,17 +37,39 @@ function Tiles({ given, spent, balance, extra }: { given: number; spent: number;
     );
 }
 
-export default async function ImprestPage() {
+export default async function ImprestPage({
+    searchParams,
+}: {
+    searchParams: Promise<{ from?: string; to?: string }>;
+}) {
     const session = await auth();
     if (!session?.user?.id) return null;
     const userId = parseInt(session.user.id);
     const isFinance = canViewFinanceReports(session);
 
     let report: ImprestReport | null = null;
+    let heads: HeadsReport | null = null;
+    let presets: { label: string; from: string; to: string }[] = [];
     let setupMissing = false;
     if (isFinance) {
+        const sp = await searchParams;
+        const today = todayLagos();
+        const thisSession = academicSession(today);
+        const lastSession = academicSession(today, -1);
+        const sessionLabel = (x: { from: string; to: string }) => `${x.from.slice(0, 4)}/${x.to.slice(0, 4)} session`;
         try {
-            report = await getImprestReport();
+            const [r, h, sem] = await Promise.all([
+                getImprestReport(),
+                getImprestHeadsReport({ from: sp.from, to: sp.to }),
+                getActiveSemester(),
+            ]);
+            report = r;
+            heads = h;
+            presets = [
+                { label: `This session (${sessionLabel(thisSession)})`, ...thisSession },
+                { label: `Last session (${sessionLabel(lastSession)})`, ...lastSession },
+                ...(sem ? [{ label: `This semester (${sem.label})`, from: sem.from, to: sem.to }] : []),
+            ];
         } catch (e) {
             if ((e as { code?: string })?.code === 'ER_NO_SUCH_TABLE') setupMissing = true;
             else throw e;
@@ -81,6 +106,7 @@ export default async function ImprestPage() {
             {report && (
                 <>
                     <Tiles given={report.totals.given} spent={report.totals.spent} balance={report.totals.balance} extra={{ label: 'Holders', value: String(report.holders.length) }} />
+                    {heads && <ImprestHeadsReportSection report={heads} presets={presets} />}
                     <ImprestReportTable report={report} />
                 </>
             )}

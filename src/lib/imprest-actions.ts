@@ -55,7 +55,7 @@ export async function addImprestExpense(imprestId: number, input: ImprestExpense
 
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(new Date(date).getTime())) return { success: false, error: 'Enter the date the money was spent.' };
     if (date > todayLagos()) return { success: false, error: 'The date spent cannot be in the future.' };
-    if (!(IMPREST_CATEGORIES as readonly string[]).includes(category)) return { success: false, error: 'Choose what the money was spent on.' };
+    if (!(IMPREST_CATEGORIES as readonly string[]).includes(category)) return { success: false, error: 'Choose the expense head.' };
     if (description.length < 3) return { success: false, error: 'Describe what was bought or paid for.' };
     if (description.length > 500) return { success: false, error: 'The description must be 500 characters or fewer.' };
     if (receiptRef.length > 100) return { success: false, error: 'The receipt number must be 100 characters or fewer.' };

@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import toast from 'react-hot-toast';
 import { HandCoins, Plus, Trash2 } from 'lucide-react';
 import { cn, formatDate } from '@/lib/utils';
-import { IMPREST_CATEGORIES } from '@/lib/imprest-categories';
+import { IMPREST_EXPENSE_SECTIONS } from '@/lib/imprest-categories';
 import { addImprestExpense, deleteImprestExpense } from '@/lib/imprest-actions';
 import ConfirmationModal from '@/components/ui/ConfirmationModal';
 import type { ImprestRecord } from '@/lib/imprest';
@@ -37,7 +37,7 @@ export default function ImprestPanel({ imprest, canRecord, isHolder }: { imprest
 
     const submit = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!category) { toast.error('Choose what the money was spent on.'); return; }
+        if (!category) { toast.error('Choose the expense head.'); return; }
         if (description.trim().length < 3) { toast.error('Describe what was bought or paid for.'); return; }
         if (!Number.isFinite(amountNum) || amountNum <= 0) { toast.error('Enter the amount spent as a number greater than zero.'); return; }
         if (over) { toast.error(`This is more than the balance in hand (${formatNGN(imprest.balance)}).`); return; }
@@ -138,7 +138,7 @@ export default function ImprestPanel({ imprest, canRecord, isHolder }: { imprest
                             <thead className="bg-slate-50/60">
                                 <tr>
                                     <th className={th}>Date</th>
-                                    <th className={th}>Spent on</th>
+                                    <th className={th}>Expense head</th>
                                     <th className={th}>Details</th>
                                     <th className={cn(th, 'text-right')}>Amount</th>
                                     {canRecord && <th className={th}><span className="sr-only">Remove</span></th>}
@@ -178,10 +178,14 @@ export default function ImprestPanel({ imprest, canRecord, isHolder }: { imprest
                             <input type="date" required value={date} max={todayLagos()} onChange={e => setDate(e.target.value)} className={input} />
                         </label>
                         <label className="space-y-1 lg:col-span-2">
-                            <span className="block text-[9px] font-black uppercase tracking-widest text-slate-400">Spent on</span>
+                            <span className="block text-[9px] font-black uppercase tracking-widest text-slate-400">Expense head</span>
                             <select required value={category} onChange={e => setCategory(e.target.value)} className={input}>
                                 <option value="">Choose…</option>
-                                {IMPREST_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+                                {IMPREST_EXPENSE_SECTIONS.map(sec => (
+                                    <optgroup key={sec.key} label={`${sec.key}. ${sec.title}`}>
+                                        {sec.heads.map(h => <option key={h} value={h}>{h}</option>)}
+                                    </optgroup>
+                                ))}
                             </select>
                         </label>
                         <label className="space-y-1 lg:col-span-1">
