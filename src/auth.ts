@@ -2,6 +2,7 @@ import NextAuth from 'next-auth';
 import Credentials from 'next-auth/providers/credentials';
 import { authConfig } from './auth.config';
 import { query } from './lib/db';
+import { DEV_LOGIN_PROVIDER, devLoginEnabled } from './lib/dev-login';
 import crypto from 'crypto';
 
 type QueryRow = Record<string, unknown>;
@@ -28,6 +29,44 @@ async function getUser(email: string): Promise<UserRecord | undefined> {
         throw new Error('Failed to fetch user.');
     }
 }
+
+/** What the session keeps for a signed-in user (roles are read at sign-in). */
+async function sessionUser(user: UserRecord, fallbackName?: string) {
+    const roles = await query(`
+        SELECT r.name
+        FROM roles r
+        JOIN user_roles ur ON r.id = ur.role_id
+        WHERE ur.user_id = ?`, [user.id]) as QueryRow[];
+    return {
+        id: String(user.id),
+        email: user.email,
+        name: user.full_name || fallbackName,
+        department: user.department,
+        role: roles.map(r => String(r.name)),
+    };
+}
+
+/**
+ * Development only (see src/lib/dev-login.ts): signs in as the active user with this email,
+ * without Google. Not registered at all unless devLoginEnabled().
+ */
+const devLoginProvider = Credentials({
+    id: DEV_LOGIN_PROVIDER,
+    name: 'Development login',
+    credentials: { email: { label: 'Email', type: 'email' } },
+    async authorize(credentials) {
+        if (!devLoginEnabled()) return null;
+        const email = String(credentials?.email || '').trim().toLowerCase();
+        if (!email.includes('@')) return null;
+        const user = await getUser(email);
+        if (!user || user.is_active === 0 || user.is_active === false) {
+            console.warn(`Dev login: no active memo account for ${email}`);
+            return null;
+        }
+        console.warn(`Dev login: signed in as ${email} without Google (development only)`);
+        return sessionUser(user);
+    },
+});
 
 type GoogleProfile = { email: string; hd?: string; name?: string };
 
@@ -150,24 +189,13 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
                         return null;
                     }
 
-                    const roles = await query(`
-                        SELECT r.name 
-                        FROM roles r 
-                        JOIN user_roles ur ON r.id = ur.role_id 
-                        WHERE ur.user_id = ?`, [user.id]) as QueryRow[];
-
-                    return {
-                        id: String(user.id),
-                        email: user.email,
-                        name: user.full_name || payload.name,
-                        department: user.department,
-                        role: roles.map(r => String(r.name)),
-                    };
+                    return sessionUser(user, payload.name);
                 }
 
                 console.log('Google SSO credentials were not provided');
                 return null;
             },
         }),
+        ...(devLoginEnabled() ? [devLoginProvider] : []),
     ],
 });
