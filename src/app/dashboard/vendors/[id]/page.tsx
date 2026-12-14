@@ -30,7 +30,7 @@ export default async function VendorDetailPage({ params }: { params: Promise<{ i
                 <AlertCircle size={40} className="text-rose-500 mb-4" />
                 <h2 className="text-xl font-bold text-[#0b2a5b]">Access Restricted</h2>
                 <p className="text-sm text-slate-500 mt-2 max-w-md">Vendor payment details are available to Finance, the Vice-Chancellor and administrators.</p>
-                <Link href="/dashboard/vendors" className="mt-5 text-xs font-black uppercase tracking-widest text-[#1a5aa6] hover:underline">Back to vendors</Link>
+                <Link href="/dashboard" className="mt-5 text-xs font-black uppercase tracking-widest text-[#1a5aa6] hover:underline">Back to dashboard</Link>
             </div>
         );
     }

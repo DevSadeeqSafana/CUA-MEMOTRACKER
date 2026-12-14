@@ -8,8 +8,7 @@ import { generateReferenceNumber } from './memo-utils';
 import { sanitizeCommentHtml, isCommentEmpty } from './rich-text';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
-import { writeFile, mkdir } from 'fs/promises';
-import path from 'path';
+import { storeUploadedFile } from './file-upload';
 import { createUploadTicket } from './upload-ticket';
 import { resolveVendorId } from './vendor-data';
 
@@ -1889,50 +1888,7 @@ export async function searchUsersForConsultation(searchTerm: string) {
 }
 
 async function uploadFile(file: File, uuid: string): Promise<string> {
-    const uploadDir = path.join(process.cwd(), 'public', 'uploads');
-    const uploadApiUrl = process.env.UPLOAD_API_URL || process.env.NEXT_PUBLIC_UPLOAD_API_URL;
-    const uploadSecretToken = process.env.UPLOAD_SECRET_TOKEN || process.env.MEMO_UPLOAD_SECRET;
-
-    try { await mkdir(uploadDir, { recursive: true }); } catch (e) { }
-
-    let filePath = '';
-
-    // Try remote upload
-    if (uploadApiUrl && uploadSecretToken) {
-        try {
-            const formData = new FormData();
-            formData.append('file', file as File);
-
-            const response = await fetch(uploadApiUrl, {
-                method: 'POST',
-                headers: {
-                    'Authorization': `Bearer ${uploadSecretToken}`
-                },
-                body: formData
-            });
-
-            if (response.ok) {
-                const result = await response.json();
-                if (result.success && result.file && result.file.url) {
-                    filePath = result.file.url;
-                }
-            } else {
-                console.error(`Upload failed for ${(file as File).name}: HTTP ${response.status}`);
-            }
-        } catch (e) {
-            console.error('External upload error:', e);
-        }
-    }
-
-    // Fallback to local
-    if (!filePath) {
-        const buffer = Buffer.from(await (file as File).arrayBuffer());
-        const fileName = `${uuid}-${Date.now()}-${(file as File).name.replace(/\s+/g, '_')}`;
-        filePath = `/uploads/${fileName}`;
-        await writeFile(path.join(uploadDir, fileName), buffer);
-    }
-
-    return filePath;
+    return storeUploadedFile(file, uuid);
 }
 
 export async function getSidebarCounts() {
@@ -1973,9 +1929,27 @@ export async function getSidebarCounts() {
                     : '0'} AS unread_replies
         `;
         const params = [userId, userId, userId, userId, userId, userId, userId, userId, userId, userId];
+        // Imprest counts run alongside (not inside) the main query, so a database without the
+        // imprest review migration only loses these two badges.
+        //  - imprest_review: entries waiting for the Accountant (someone else's spending)
+        //  - imprest_rejected: this user's entries the Accountant sent back for correction
+        const imprestSql = `
+            SELECT
+                (SELECT COUNT(*) FROM memo_imprest_expenses e JOIN memo_imprests i ON i.id = e.imprest_id
+                  WHERE e.status = 'Pending' AND i.holder_id <> ?) AS imprest_review,
+                (SELECT COUNT(*) FROM memo_imprest_expenses e JOIN memo_imprests i ON i.id = e.imprest_id
+                  WHERE e.status = 'Rejected' AND i.holder_id = ?) AS imprest_rejected
+        `;
         // Reply tables may not be migrated yet on an older database
-        const rows = await query(countsSql(true), [...params, userId])
-            .catch(() => query(countsSql(false), params)) as any[];
+        const [rows, imprestRows] = await Promise.all([
+            query(countsSql(true), [...params, userId])
+                .catch(() => query(countsSql(false), params)) as Promise<any[]>,
+            (query(imprestSql, [userId, userId]) as Promise<any[]>).catch(() => [] as any[]),
+        ]);
+        const roles: string[] = (session.user as any).role || [];
+        const reviewsImprest = roles.includes('Accountant') || roles.includes('Administrator')
+            || String(session.user.email || '').toLowerCase().includes('chidi.ojiako');
+        const ic = imprestRows[0] || {};
         const c = rows[0] || {};
         const num = (v: unknown) => Number(v) || 0;
         const pendingApprovals = { count: num(c.pending_approvals) };
@@ -1996,11 +1970,13 @@ export async function getSidebarCounts() {
             actions,
             sent: sentCount?.count || 0,
             drafts: draftsCount?.count || 0,
-            accountant_queue: accountantQueue?.count || 0
+            accountant_queue: accountantQueue?.count || 0,
+            imprest_review: reviewsImprest ? num(ic.imprest_review) : 0,
+            imprest_rejected: num(ic.imprest_rejected),
         };
     } catch (e) {
         console.error('getSidebarCounts error:', e);
-        return { inbox: 0, important: 0, actions: 0, sent: 0, drafts: 0, accountant_queue: 0 };
+        return { inbox: 0, important: 0, actions: 0, sent: 0, drafts: 0, accountant_queue: 0, imprest_review: 0, imprest_rejected: 0 };
     }
 }
 

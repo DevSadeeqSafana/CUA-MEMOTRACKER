@@ -81,6 +81,7 @@ export async function getImprestHeadsReport(input: { from?: string; to?: string 
             SELECT DATE_FORMAT(e.expense_date, '%Y-%m-%d') AS day, e.category, SUM(e.amount) AS total, COUNT(*) AS n
             FROM memo_imprest_expenses e
             WHERE e.expense_date BETWEEN ? AND ?
+              AND e.status = 'Approved'   -- only spending the Accountant has accepted
             GROUP BY day, e.category
         `, [from, to]) as Promise<{ day: string; category: string; total: string; n: number }[]>,
     ]);

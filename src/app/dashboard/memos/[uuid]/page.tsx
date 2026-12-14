@@ -40,6 +40,7 @@ import { getVendorOption } from '@/lib/vendor-data';
 import { getImprestForMemo } from '@/lib/imprest';
 import { canViewFinanceReports } from '@/lib/finance-report';
 import ImprestPanel from '@/components/memos/ImprestPanel';
+import MemoPager from '@/components/memos/MemoPager';
 
 export default async function MemoDetailsPage({
     params,
@@ -221,7 +222,7 @@ export default async function MemoDetailsPage({
     const isAdmin = userRoles.includes('Administrator');
     const canAddAttachment = isCreator || isRecipient || isApprover || isAdmin;
 
-    // Imprest: the holder and Finance see it; the holder (and the Accountant / admins) record spending
+    // Imprest: the Imprest Manager (holder) and Finance see it; spending is recorded and reviewed on the imprest page
     const isImprestHolder = !!imprest && imprest.holderId === currentUserId;
     const isFinanceManager = userRoles.includes('Accountant') || isAdmin
         || String(session.user.email || '').toLowerCase().includes('chidi.ojiako');
@@ -233,6 +234,9 @@ export default async function MemoDetailsPage({
 
     return (
         <div className="max-w-7xl mx-auto space-y-8 pb-20 animate-in fade-in duration-700 font-sans">
+            {/* Back to the list, and Previous / Next through it */}
+            <MemoPager />
+
             {/* Top bar: memo subject on the left, actions on the right */}
             <div className="flex items-center justify-between gap-x-4 gap-y-3 flex-wrap">
                 {/* Subject */}
@@ -410,7 +414,7 @@ export default async function MemoDetailsPage({
             )}
 
             {showImprest && imprest && (
-                <ImprestPanel imprest={imprest} isHolder={isImprestHolder} canRecord={isImprestHolder || isFinanceManager} />
+                <ImprestPanel imprest={imprest} isHolder={isImprestHolder} canReview={isFinanceManager} />
             )}
 
             {/* Rejection banner — only visible to creator when memo needs editing */}
