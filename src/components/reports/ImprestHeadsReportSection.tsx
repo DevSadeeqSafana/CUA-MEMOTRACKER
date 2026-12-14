@@ -4,7 +4,7 @@ import { cn } from '@/lib/utils';
 import type { HeadsReport } from '@/lib/imprest-heads-report';
 
 // Individual Expenses Head Report on the Imprest page, as in the Accountant's template
-// (resources/Expenses Head Report PER SEMESTER.pdf). Server component: plain links and a GET form.
+// (docs/resources/Expenses Head Report PER SEMESTER.pdf). Server component: plain links and a GET form.
 
 const money = (n: number) => n.toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const naira = (n: number) => `₦${money(n)}`;

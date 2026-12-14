@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Local documents and old one-off scripts (not part of the app)
+    "docs/**",
   ]),
 ]);
 

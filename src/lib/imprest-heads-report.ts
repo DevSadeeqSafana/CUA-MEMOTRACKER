@@ -3,7 +3,7 @@ import { IMPREST_EXPENSE_SECTIONS } from '@/lib/imprest-categories';
 
 // Individual Expenses Head Report (imprest): what holders spent on each expense head,
 // one column per semester in the period, with section subtotals, grand total and % of total.
-// Layout follows the Accountant's template: resources/Expenses Head Report PER SEMESTER.pdf
+// Layout follows the Accountant's template: docs/resources/Expenses Head Report PER SEMESTER.pdf
 // Money is summed in kobo (integers) so totals never pick up rounding errors.
 
 export interface HeadsReportSemester {

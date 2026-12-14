@@ -5,7 +5,7 @@ import './fonts';
 import type { HeadsReport } from '@/lib/imprest-heads-report';
 
 // Individual Expenses Head Report (imprest), laid out like the Accountant's template:
-// resources/Expenses Head Report PER SEMESTER.pdf (A4 landscape).
+// docs/resources/Expenses Head Report PER SEMESTER.pdf (A4 landscape).
 
 const LOGO_PATH = path.join(process.cwd(), 'public', 'CUALogo.png');
 const NAVY = '#0b2a5b';
