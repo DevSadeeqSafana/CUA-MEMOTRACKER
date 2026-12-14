@@ -57,11 +57,14 @@ export default async function MemoDetailsPage({
         `SELECT m.*, 
                 COALESCE(CONCAT(hs.FirstName, ' ', IFNULL(CONCAT(hs.MiddleName, ' '), ''), hs.Surname), u.username) as creator_name, 
                 u.email as creator_email, u.line_manager_id as creator_line_manager_id,
-                bi.year_id, bi.budget_category, bi.other_category
+                bi.year_id, bi.budget_category, bi.other_category,
+                CASE WHEN fy.EntryID IS NULL THEN NULL
+                     ELSE CONCAT(YEAR(fy.StartDate), ' - ', YEAR(fy.EndDate), ' Fiscal Year') END AS fiscal_year_name
          FROM memos m 
          JOIN memo_system_users u ON m.created_by = u.id 
          LEFT JOIN hr_staff hs ON u.staff_id = hs.StaffID
          LEFT JOIN memo_budget_info bi ON m.id = bi.memo_id
+             LEFT JOIN hr_finance_year fy ON fy.EntryID = bi.year_id
          WHERE m.uuid = ?`,
         [memoUuid]
     ) as any[];
@@ -82,7 +85,10 @@ export default async function MemoDetailsPage({
     ] = await Promise.all([
         // Budget items (budget memos)
         query(
-            `SELECT * FROM memo_budget_items WHERE memo_id = ?`,
+            `SELECT bi.*, v.vendor_name, v.is_active AS vendor_is_active
+             FROM memo_budget_items bi
+             LEFT JOIN inventory_vendor v ON v.vendor_id = bi.vendor_id
+             WHERE bi.memo_id = ? ORDER BY bi.id ASC`,
             [memo.id]
         ) as Promise<any[]>,
         // Attachments with uploader details
@@ -141,13 +147,15 @@ export default async function MemoDetailsPage({
         ) as Promise<any[]>,
         // Payments made against this memo (part payments each have their own voucher)
         (query(
-            `SELECT p.id, p.amount, p.voucher_number, p.payment_note, p.paid_at
+            `SELECT p.id, p.amount, p.voucher_number, p.payment_note, p.paid_at,
+                    COALESCE(p.payee_name, v.vendor_name) AS payee_name
              FROM memo_finance_payments p
              JOIN memo_finance_processing fp ON fp.id = p.processing_id
+             LEFT JOIN inventory_vendor v ON v.vendor_id = p.vendor_id
              WHERE fp.memo_id = ? ORDER BY p.paid_at ASC, p.id ASC`,
             [memo.id]
         ) as Promise<any[]>).catch(() => [] as any[]),
-        // Registered vendor named on the memo (shared Staff Portal vendor list)
+        // Older memos named one vendor on the memo itself (now each requisition item has its own)
         memo.vendor_id ? getVendorOption(Number(memo.vendor_id)) : Promise.resolve(null),
         viewerIsCreator ? Promise.resolve(false) : isCurrentUserApproverGroupMember(),
         // Consultation threads
@@ -182,9 +190,10 @@ export default async function MemoDetailsPage({
     const myDecision = approvals.find(a => a.approver_id === currentUserId && a.status !== 'Pending') || null;
     const isCreatorsLineManager = memo.creator_line_manager_id === currentUserId;
 
-    // Edit gate: only available to creator when memo is Draft AND has a rejection record
+    // Edit gate: the creator may edit their own Draft (a plain draft, or one sent back after rejection)
     const rejectedApprovals = approvals.filter(a => a.status === 'Rejected');
-    const canEdit = isCreator && memo.status === 'Draft' && rejectedApprovals.length > 0;
+    const canEdit = isCreator && memo.status === 'Draft';
+    const isRejectedDraft = canEdit && rejectedApprovals.length > 0;
 
     // Role-specific power: allow ANY pending approver to adjust routing (added approvers, line managers, etc)
     const canAdjustRouting = isPendingApprover;
@@ -201,6 +210,11 @@ export default async function MemoDetailsPage({
 
     // canForward: any pending approver, anyone who received a forward or a reply, final recipients
     const isForwardRecipient = consultations.some((c: any) => c.to_user_id === currentUserId);
+    // An approver-group member (e.g. VC, Registrar) the memo was forwarded to for input can
+    // approve it for payment straight from the consultation thread (enforced again on the server)
+    const canSendTaggedToAccountant = isApproverGroupMember && !financeProcessingRecord
+        && memo.status !== 'Draft' && memo.status !== 'Archived'
+        && consultations.some((c: any) => c.to_user_id === currentUserId && c.type === 'Forward');
     const canForward = isPendingApprover || isForwardRecipient || isRecipient || !!myDecision || isReplyParticipant;
 
     // Reply (email-style): anyone involved in the memo, once it has been submitted.
@@ -233,7 +247,7 @@ export default async function MemoDetailsPage({
     const bccRecipients = allRecipients.filter((r: any) => r.recipient_type === 'BCC');
 
     return (
-        <div className="max-w-7xl mx-auto space-y-8 pb-20 animate-in fade-in duration-700 font-sans">
+        <div className="space-y-8 pb-20 animate-in fade-in duration-700 font-sans">
             {/* Back to the list, and Previous / Next through it */}
             <MemoPager />
 
@@ -247,14 +261,14 @@ export default async function MemoDetailsPage({
                     <div className="flex items-center gap-2 flex-wrap">
                         <div className={cn(
                             "text-[9px] font-black px-2.5 py-1 rounded-lg border uppercase tracking-widest shadow-sm",
-                            memo.status === 'Draft' && !canEdit && "bg-slate-50 border-slate-200 text-slate-400",
-                            memo.status === 'Draft' && canEdit  && "bg-amber-50 border-amber-200 text-amber-600",
+                            memo.status === 'Draft' && !isRejectedDraft && "bg-slate-50 border-slate-200 text-slate-400",
+                            memo.status === 'Draft' && isRejectedDraft && "bg-amber-50 border-amber-200 text-amber-600",
                             memo.status === 'Line Manager Review' && "bg-amber-50 border border-amber-200 text-amber-700 animate-pulse-subtle",
                             memo.status === 'Reviewer Approval' && "bg-blue-50 border border-blue-200 text-blue-700 animate-pulse-subtle",
                             memo.status === 'Distributed' && "bg-emerald-50 border border-emerald-200 text-emerald-700 shadow-emerald-600/10",
                             memo.status === 'Archived' && "bg-gray-50 border border-gray-200 text-gray-500",
                         )}>
-                            {canEdit ? 'Rejected — Needs Revision' : memo.status}
+                            {isRejectedDraft ? 'Rejected — Needs Revision' : memo.status}
                         </div>
                         <div className={cn(
                             "text-[9px] font-black px-2.5 py-1 rounded-lg border uppercase tracking-widest shadow-sm",
@@ -301,7 +315,7 @@ export default async function MemoDetailsPage({
                             className="flex items-center gap-2 px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-2xl text-[10px] font-black uppercase tracking-widest transition-all shadow-lg shadow-amber-500/30 animate-pulse-subtle"
                         >
                             <Pencil size={13} />
-                            Edit &amp; Resubmit
+                            {rejectedApprovals.length > 0 ? <>Edit &amp; Resubmit</> : 'Edit Draft'}
                         </Link>
                     )}
 
@@ -401,7 +415,7 @@ export default async function MemoDetailsPage({
                                         <div className="min-w-0">
                                             <p className="text-sm font-black text-slate-800">{formatNGN(Number(p.amount))}</p>
                                             <p className="text-[11px] text-slate-400 font-medium">
-                                                {formatDate(p.paid_at)}{p.payment_note ? ` · ${p.payment_note}` : ''}
+                                                {p.payee_name ? `${p.payee_name} · ` : ''}{formatDate(p.paid_at)}{p.payment_note ? ` · ${p.payment_note}` : ''}
                                             </p>
                                         </div>
                                         <span className="font-mono text-[11px] font-bold text-slate-700 bg-slate-100 border border-slate-200 rounded-md px-2 py-0.5">{p.voucher_number}</span>
@@ -418,7 +432,7 @@ export default async function MemoDetailsPage({
             )}
 
             {/* Rejection banner — only visible to creator when memo needs editing */}
-            {canEdit && (
+            {isRejectedDraft && (
                 <div className="bg-amber-50 border border-amber-200 rounded-2xl overflow-hidden shadow-sm animate-in fade-in duration-500">
                     <div className="px-5 py-4 border-b border-amber-100 flex items-center justify-between gap-3">
                         <div className="flex items-center gap-3">
@@ -724,7 +738,7 @@ export default async function MemoDetailsPage({
                             />
                         </div>
 
-                        {memoVendor && (
+                        {memoVendor && budgetItems.length === 0 && (
                             <div className="mt-6 flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50/60 p-3.5">
                                 <div className="w-8 h-8 rounded-lg bg-[#0b2a5b] text-white flex items-center justify-center shrink-0">
                                     <Building2 size={15} />
@@ -755,7 +769,7 @@ export default async function MemoDetailsPage({
                                         </div>
                                         <div className="overflow-hidden">
                                             <p className="text-[8px] font-black text-emerald-600 uppercase tracking-widest leading-none mb-1">Fiscal Year</p>
-                                            <p className="text-xs font-black text-slate-900 uppercase truncate">{memo.year_id}</p>
+                                            <p className="text-xs font-black text-slate-900 uppercase truncate">{memo.fiscal_year_name || memo.year_id}</p>
                                         </div>
                                     </div>
                                     <div className="bg-emerald-50/50 border border-emerald-100 rounded-xl p-3 flex items-center gap-3">
@@ -786,6 +800,7 @@ export default async function MemoDetailsPage({
                                             <thead>
                                                 <tr className="border-b border-slate-100">
                                                     <th className="pb-4 text-[9px] font-black text-[#0b2a5b] uppercase tracking-widest">Line Item</th>
+                                                    <th className="pb-4 pr-4 text-[9px] font-black text-[#0b2a5b] uppercase tracking-widest">Vendor</th>
                                                     <th className="pb-4 text-[9px] font-black text-[#0b2a5b] uppercase tracking-widest text-center">Qty</th>
                                                     <th className="pb-4 text-[9px] font-black text-[#0b2a5b] uppercase tracking-widest text-right">Unit (₦)</th>
                                                     <th className="pb-4 text-[9px] font-black text-[#0b2a5b] uppercase tracking-widest text-right">Subtotal (₦)</th>
@@ -811,6 +826,15 @@ export default async function MemoDetailsPage({
                                                                 </div>
                                                                 {itemDesc && <p className="text-[9px] text-slate-400 font-bold mt-1 max-w-sm">{itemDesc}</p>}
                                                             </td>
+                                                            <td className="py-4 pr-4 text-xs font-bold text-slate-700">
+                                                                {item.vendor_name ? (
+                                                                    <span className="inline-flex items-center gap-1.5">
+                                                                        <Building2 size={12} className="text-slate-400 shrink-0" />
+                                                                        {item.vendor_name}
+                                                                        {Number(item.vendor_is_active) === 0 && <span className="text-[9px] font-black uppercase tracking-widest text-slate-400">(deactivated)</span>}
+                                                                    </span>
+                                                                ) : <span className="text-slate-300">—</span>}
+                                                            </td>
                                                             <td className="py-4 text-xs font-bold text-slate-600 text-center">{item.quantity}</td>
                                                             <td className="py-4 text-xs font-bold text-slate-600 text-right">₦{parseFloat(item.amount).toLocaleString(undefined, { minimumFractionDigits: 2 })}</td>
                                                             <td className="py-4 text-xs font-black text-[#0b2a5b] text-right">₦{parseFloat(item.total).toLocaleString(undefined, { minimumFractionDigits: 2 })}</td>
@@ -835,7 +859,7 @@ export default async function MemoDetailsPage({
                                             </tbody>
                                             <tfoot>
                                                 <tr className="border-t border-slate-100 bg-slate-50/50">
-                                                    <td colSpan={3} className="py-4 pl-4 text-[10px] font-black text-[#0b2a5b] uppercase tracking-widest text-right">Aggregate Total</td>
+                                                    <td colSpan={4} className="py-4 pl-4 text-[10px] font-black text-[#0b2a5b] uppercase tracking-widest text-right">Aggregate Total</td>
                                                     <td colSpan={2} className="py-4 pr-4 text-sm font-black text-emerald-600 text-right">₦{budgetGrandTotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}</td>
                                                 </tr>
                                             </tfoot>
@@ -920,6 +944,7 @@ export default async function MemoDetailsPage({
                             consultations={consultations}
                             canForward={isForwardRecipient}
                             buttonOnly={false}
+                            sendToAccountant={canSendTaggedToAccountant ? { memoTitle: memo.title, requestedAmount: budgetGrandTotal } : null}
                         />
                     )}
 

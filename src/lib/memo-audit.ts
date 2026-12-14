@@ -37,7 +37,7 @@ export async function loadMemoAuditTrail(memoId: number): Promise<AuditEvent[]> 
             [memoId]
         ) as Promise<Row[]>,
         query(
-            `SELECT mc.id, mc.type, mc.created_at, ${PERSON('fu', 'fhs')} AS from_name, ${PERSON('tu', 'ths')} AS to_name
+            `SELECT mc.id, mc.type, mc.message, mc.created_at, ${PERSON('fu', 'fhs')} AS from_name, ${PERSON('tu', 'ths')} AS to_name
              FROM memo_consultations mc
              JOIN memo_system_users fu ON fu.id = mc.from_user_id LEFT JOIN hr_staff fhs ON fu.staff_id = fhs.StaffID
              JOIN memo_system_users tu ON tu.id = mc.to_user_id LEFT JOIN hr_staff ths ON tu.staff_id = ths.StaffID

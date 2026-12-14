@@ -235,8 +235,10 @@ async function sendMemoToAccountant(memoId: number, senderId: number | string, d
     ].filter(Boolean).join(' ')]);
 }
 
-// An approver-group member who received a distributed memo (or approved it
-// earlier in the chain) sends it to the Accountant after the fact.
+// An approver-group member sends a memo to the Accountant outside the approval step:
+// - after distribution, when they received it or approved it earlier in the chain; or
+// - at any stage after submission, when the memo was forwarded to them for input
+//   (tagged in the consultation thread), so they can approve it for payment directly.
 export async function sendReceivedMemoToAccountant(memoId: number, input?: AccountantSendInput) {
     const session = await auth();
     if (!session?.user?.id) return { success: false, error: NOT_AUTHORIZED_MESSAGE };
@@ -251,11 +253,14 @@ export async function sendReceivedMemoToAccountant(memoId: number, input?: Accou
             SELECT m.uuid, m.status,
                    EXISTS (SELECT 1 FROM memo_recipients mr WHERE mr.memo_id = m.id AND mr.recipient_id = ?) as is_recipient,
                    EXISTS (SELECT 1 FROM memo_approvals a WHERE a.memo_id = m.id AND a.approver_id = ? AND a.status = 'Approved') as approved_it,
+                   EXISTS (SELECT 1 FROM memo_consultations mc WHERE mc.memo_id = m.id AND mc.to_user_id = ? AND mc.type = 'Forward') as was_tagged,
                    EXISTS (SELECT 1 FROM memo_finance_processing fp WHERE fp.memo_id = m.id) as in_queue
             FROM memos m WHERE m.id = ?
-        `, [userId, userId, memoId]) as any[];
+        `, [userId, userId, userId, memoId]) as any[];
         const memo = rows[0];
-        if (!memo || memo.status !== 'Distributed' || !(memo.is_recipient || memo.approved_it)) {
+        const afterDistribution = memo?.status === 'Distributed' && (memo.is_recipient || memo.approved_it);
+        const asTagged = !!memo?.was_tagged && memo.status !== 'Draft' && memo.status !== 'Archived';
+        if (!memo || !(afterDistribution || asTagged)) {
             return { success: false, error: 'This memo cannot be sent to the Accountant.' };
         }
         if (memo.in_queue) return { success: false, error: 'This memo is already in the Accountant\'s finance queue.' };
@@ -278,21 +283,24 @@ export async function sendReceivedMemoToAccountant(memoId: number, input?: Accou
         await query(
             'INSERT INTO audit_logs (user_id, action, table_name, record_id, new_value) VALUES (?, ?, ?, ?, ?)',
             [userId, 'SEND_TO_ACCOUNTANT', 'memos', memoId, JSON.stringify({
-                via: memo.is_recipient ? 'recipient' : 'approver',
+                via: afterDistribution ? (memo.is_recipient ? 'recipient' : 'approver') : 'consultation',
                 requestedAmount: details.requestedK != null ? (details.requestedK / 100).toFixed(2) : null,
                 approvedAmount: details.approvedK != null ? (details.approvedK / 100).toFixed(2) : null,
                 remark: details.remark,
             })]
         );
 
-        // A recipient's approval of a distributed memo is the final approval
+        // A recipient's approval of a distributed memo is the final approval;
+        // a tagged member's approval may come while the memo is still in review
         const approverName = await getUserFullName(userId);
         const creatorRows = await query('SELECT created_by, title FROM memos WHERE id = ?', [memoId]) as any[];
         await query(
             'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-            [creatorRows[0].created_by, memoId, `${approverName} gave final approval to your memo "${creatorRows[0].title}" and sent it to the Accountant for processing.`]
+            [creatorRows[0].created_by, memoId, afterDistribution
+                ? `${approverName} gave final approval to your memo "${creatorRows[0].title}" and sent it to the Accountant for processing.`
+                : `${approverName} approved your memo "${creatorRows[0].title}" and sent it to the Accountant for processing.`]
         );
-        await sendMemoNotificationEmail(memoId, 'SENT_TO_ACCOUNTANT', { approverName, stage: 'final' });
+        await sendMemoNotificationEmail(memoId, 'SENT_TO_ACCOUNTANT', { approverName, stage: afterDistribution ? 'final' : 'approver' });
 
         revalidatePath(`/dashboard/memos/${memo.uuid}`);
         revalidatePath('/dashboard/accountant');
@@ -306,6 +314,71 @@ export async function sendReceivedMemoToAccountant(memoId: number, input?: Accou
 // Finance memos never reach the Accountant automatically. Only an approver-group
 // member can send a memo there: "Approve & Send to Accountant" while approving
 // (approveMemo), or "Send to Accountant" afterwards (sendReceivedMemoToAccountant).
+
+/**
+ * Replaces a memo's Financial Requisition (memo_budget_info + memo_budget_items).
+ * A memo with items is a budget memo; with none it is a general memo.
+ * Each item may name its own vendor. On edit, a vendor or invoice already on the memo's
+ * items may stay even if the vendor has since been deactivated; anything new is checked.
+ */
+async function saveRequisition(memoId: number, memoUuid: string, data: FormData) {
+    const previous = await query(
+        `SELECT vendor_id, attachment_path FROM memo_budget_items WHERE memo_id = ?`,
+        [memoId]
+    ) as any[];
+    const previousVendorIds = new Set(previous.map(r => Number(r.vendor_id)).filter(Boolean));
+    const previousPaths = new Set(previous.map(r => r.attachment_path).filter(Boolean));
+
+    const items: any[] = JSON.parse((data.get('budget_items') as string) || '[]');
+
+    // Check every vendor before changing anything
+    const vendorIds: (number | null)[] = [];
+    for (const item of items) {
+        const raw = Number(item.vendor_id) || null;
+        vendorIds.push(await resolveVendorId(raw, raw && previousVendorIds.has(raw) ? raw : null));
+    }
+
+    await query(`DELETE FROM memo_budget_info  WHERE memo_id = ?`, [memoId]);
+    await query(`DELETE FROM memo_budget_items WHERE memo_id = ?`, [memoId]);
+    if (items.length === 0) return;
+
+    const year_id = data.get('year_id') as string;
+    const itemCategories = Array.from(new Set(items.map(i => i.budget_category).filter(Boolean)));
+    const finalBudgetCategory = itemCategories.length > 0 ? itemCategories.join(', ') : (data.get('budget_category') as string);
+    await query(
+        `INSERT INTO memo_budget_info (memo_id, year_id, budget_category, other_category) VALUES (?, ?, ?, ?)`,
+        [memoId, year_id, finalBudgetCategory, data.get('other_category') as string]
+    );
+
+    for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        const subtotal = (parseFloat(item.quantity) || 0) * (parseFloat(item.amount) || 0);
+
+        // A new invoice for the item, or the one already saved on it
+        let attachmentPath: string | null = null;
+        const itemUploaded = parseUploaded(data.get(`budget_item_upload_${i}`))[0];
+        const itemFile = data.get(`budget_item_file_${i}`) as File | null;
+        if (itemUploaded) {
+            attachmentPath = itemUploaded.url;
+        } else if (itemFile && typeof itemFile !== 'string' && itemFile.size > 0) {
+            attachmentPath = await uploadFile(itemFile, memoUuid);
+        } else if (item.attachment_path && previousPaths.has(item.attachment_path)) {
+            attachmentPath = item.attachment_path;
+        }
+
+        let finalDesc = item.description || '';
+        if (item.budget_category && !finalDesc.startsWith(`[${item.budget_category}]`)) {
+            finalDesc = finalDesc ? `[${item.budget_category}] ${finalDesc}` : `[${item.budget_category}]`;
+        }
+
+        await query(
+            `INSERT INTO memo_budget_items
+             (memo_id, name, description, quantity, amount, total, attachment_path, vendor_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            [memoId, item.name, finalDesc, item.quantity || 1, item.amount || 0, subtotal, attachmentPath, vendorIds[i]]
+        );
+    }
+}
 
 export async function createMemo(data: FormData, isDraft: boolean) {
     console.log('--- Starting createMemo action ---');
@@ -329,13 +402,6 @@ export async function createMemo(data: FormData, isDraft: boolean) {
     const priority = (data.get('priority') as string) || 'Medium';
     const memo_type = data.get('memo_type') as string;
     const expiry_date = data.get('expiry_date') as string;
-    const is_budget_memo = data.get('is_budget_memo') === 'true';
-    const year_id = data.get('year_id') as string;
-    const budget_category = data.get('budget_category') as string;
-    const other_category = data.get('other_category') as string;
-    const budget_items_raw = data.get('budget_items') as string;
-    const budget_items = budget_items_raw ? JSON.parse(budget_items_raw) : [];
-
     const recipient_ids = JSON.parse(data.get('recipient_ids') as string || '[]');
     const cc_ids = JSON.parse(data.get('cc_ids') as string || '[]');
     const bcc_ids = JSON.parse(data.get('bcc_ids') as string || '[]');
@@ -345,8 +411,10 @@ export async function createMemo(data: FormData, isDraft: boolean) {
     console.log(`createMemo: User ${userId} is creating a "${title}" memo (isDraft: ${isDraft})`);
 
     try {
-        // A memo may name one registered vendor (shared Staff Portal vendor list)
-        const vendorId = await resolveVendorId(data.get('vendor_id'));
+        // Check the requisition's vendors before anything is saved
+        for (const item of JSON.parse((data.get('budget_items') as string) || '[]')) {
+            await resolveVendorId(item?.vendor_id ?? null);
+        }
         const referenceNumber = await generateReferenceNumber(department);
         const status = isDraft ? 'Draft' : 'Line Manager Review';
         const uuid = crypto.randomUUID();
@@ -354,8 +422,8 @@ export async function createMemo(data: FormData, isDraft: boolean) {
         // 1. Insert Core Memo
         const result = await query(
             `INSERT INTO memos 
-             (uuid, reference_number, title, content, department, category, priority, memo_type, status, expiry_date, created_by, vendor_id) 
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             (uuid, reference_number, title, content, department, category, priority, memo_type, status, expiry_date, created_by) 
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
                 uuid,
                 referenceNumber,
@@ -367,54 +435,15 @@ export async function createMemo(data: FormData, isDraft: boolean) {
                 memo_type,
                 status,
                 expiry_date || null,
-                userId,
-                vendorId
+                userId
             ]
         ) as any;
 
         const memoId = result.insertId;
         console.log(`createMemo: Memo inserted with ID ${memoId}`);
 
-        // 2. Handle Budget Info
-        if (is_budget_memo) {
-            const itemCategories = Array.from(new Set(budget_items.map((i: any) => i.budget_category).filter(Boolean)));
-            const finalBudgetCategory = itemCategories.length > 0 ? itemCategories.join(', ') : budget_category;
-
-            await query(
-                `INSERT INTO memo_budget_info 
-                 (memo_id, year_id, budget_category, other_category) 
-                 VALUES (?, ?, ?, ?)`,
-                [memoId, year_id, finalBudgetCategory, other_category]
-            );
-
-            for (let i = 0; i < budget_items.length; i++) {
-                const item = budget_items[i];
-                const subtotal = (parseFloat(item.quantity) || 0) * (parseFloat(item.amount) || 0);
-                
-                // Handle item-specific attachment
-                let itemAttachmentPath = null;
-                const itemUploaded = parseUploaded(data.get(`budget_item_upload_${i}`))[0];
-                const itemFile = data.get(`budget_item_file_${i}`) as File;
-
-                if (itemUploaded) {
-                    itemAttachmentPath = itemUploaded.url;
-                } else if (itemFile && itemFile.size > 0) {
-                    itemAttachmentPath = await uploadFile(itemFile, uuid);
-                }
-
-                let finalDesc = item.description || '';
-                if (item.budget_category && !finalDesc.startsWith(`[${item.budget_category}]`)) {
-                    finalDesc = finalDesc ? `[${item.budget_category}] ${finalDesc}` : `[${item.budget_category}]`;
-                }
-
-                await query(
-                    `INSERT INTO memo_budget_items 
-                     (memo_id, name, description, quantity, amount, total, attachment_path) 
-                     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-                    [memoId, item.name, finalDesc, item.quantity || 1, item.amount || 0, subtotal, itemAttachmentPath]
-                );
-            }
-        }
+        // 2. Financial Requisition (items, each with its own vendor)
+        await saveRequisition(memoId, uuid, data);
 
         // 3. Handle Attachments (General)
         for (const uploaded of uploadedFiles) {
@@ -2108,7 +2137,7 @@ export async function updateDraftMemo(memoId: number, data: FormData, submitNow:
 
     try {
         const rows = await query(
-            `SELECT id, uuid, vendor_id FROM memos WHERE id = ? AND created_by = ? AND status = 'Draft' LIMIT 1`,
+            `SELECT id, uuid FROM memos WHERE id = ? AND created_by = ? AND status = 'Draft' LIMIT 1`,
             [memoId, userId]
         ) as any[];
 
@@ -2118,19 +2147,18 @@ export async function updateDraftMemo(memoId: number, data: FormData, submitNow:
         const title         = data.get('title') as string;
         const content       = data.get('content') as string;
         const department    = data.get('department') as string;
-        const category      = data.get('category') as string;
+        let   category      = data.get('category') as string;
+        const custom_cat    = data.get('custom_category') as string;
+        if (category === 'Others' && custom_cat) category = custom_cat;
         const priority      = data.get('priority') as string;
         const memo_type     = data.get('memo_type') as string;
         const expiry_date   = data.get('expiry_date') as string || null;
-        const is_budget     = data.get('is_budget_memo') === 'true';
-        // A vendor deactivated after it was linked may stay; new links must be active
-        const vendorId      = await resolveVendorId(data.get('vendor_id'), rows[0].vendor_id);
 
         // Update core memo
         await query(
-            `UPDATE memos SET title=?, content=?, department=?, category=?, priority=?, memo_type=?, expiry_date=?, vendor_id=?, updated_at=NOW()
+            `UPDATE memos SET title=?, content=?, department=?, category=?, priority=?, memo_type=?, expiry_date=?, updated_at=NOW()
              WHERE id = ?`,
-            [title, content, department, category, priority, memo_type, expiry_date, vendorId, memoId]
+            [title, content, department, category, priority, memo_type, expiry_date, memoId]
         );
 
         // Refresh recipients
@@ -2151,33 +2179,11 @@ export async function updateDraftMemo(memoId: number, data: FormData, submitNow:
             );
         }
 
-        // Budget info refresh
-        await query(`DELETE FROM memo_budget_info  WHERE memo_id = ?`, [memoId]);
-        await query(`DELETE FROM memo_budget_items WHERE memo_id = ?`, [memoId]);
-        if (is_budget) {
-            const year_id         = data.get('year_id') as string;
-            const budget_category = data.get('budget_category') as string;
-            const other_category  = data.get('other_category') as string;
-            const budgetItems     = JSON.parse(data.get('budget_items') as string || '[]');
-            const itemCategories  = Array.from(new Set(budgetItems.map((i: any) => i.budget_category).filter(Boolean)));
-            const finalBudgetCategory = itemCategories.length > 0 ? itemCategories.join(', ') : budget_category;
+        // Financial Requisition refresh
+        await saveRequisition(memoId, uuid, data);
 
-            await query(
-                `INSERT INTO memo_budget_info (memo_id, year_id, budget_category, other_category) VALUES (?, ?, ?, ?)`,
-                [memoId, year_id, finalBudgetCategory, other_category]
-            );
-            for (const item of budgetItems) {
-                const subtotal = (item.quantity || 1) * (item.amount || 0);
-                let finalDesc = item.description || '';
-                if (item.budget_category && !finalDesc.startsWith(`[${item.budget_category}]`)) {
-                    finalDesc = finalDesc ? `[${item.budget_category}] ${finalDesc}` : `[${item.budget_category}]`;
-                }
-                await query(
-                    `INSERT INTO memo_budget_items (memo_id, name, description, quantity, amount, total) VALUES (?, ?, ?, ?, ?, ?)`,
-                    [memoId, item.name, finalDesc, item.quantity || 1, item.amount || 0, subtotal]
-                );
-            }
-        }
+        // Attachments (remove existing / add new)
+        await applyAttachmentChanges(memoId, uuid, data, userId);
 
         if (submitNow) {
             // Route the memo for approval just like createMemo does
@@ -2227,7 +2233,7 @@ export async function updateRejectedMemo(memoId: number, data: FormData, submitN
     try {
         // 1. Verify memo belongs to user and is in Draft status
         const rows = await query(
-            `SELECT id, uuid, title, vendor_id FROM memos WHERE id = ? AND created_by = ? AND status = 'Draft' LIMIT 1`,
+            `SELECT id, uuid, title FROM memos WHERE id = ? AND created_by = ? AND status = 'Draft' LIMIT 1`,
             [memoId, userId]
         ) as any[];
         if (rows.length === 0) return { success: false, error: 'Memo not found or not in Draft status.' };
@@ -2251,15 +2257,12 @@ export async function updateRejectedMemo(memoId: number, data: FormData, submitN
         const priority    = data.get('priority') as string;
         const memo_type   = data.get('memo_type') as string;
         const expiry_date = data.get('expiry_date') as string || null;
-        const is_budget   = data.get('is_budget_memo') === 'true';
-        // A vendor deactivated after it was linked may stay; new links must be active
-        const vendorId    = await resolveVendorId(data.get('vendor_id'), rows[0].vendor_id);
 
         // 3. Update core memo fields
         await query(
-            `UPDATE memos SET title=?, content=?, department=?, category=?, priority=?, memo_type=?, expiry_date=?, vendor_id=?, updated_at=NOW()
+            `UPDATE memos SET title=?, content=?, department=?, category=?, priority=?, memo_type=?, expiry_date=?, updated_at=NOW()
              WHERE id = ?`,
-            [title, content, department, category, priority, memo_type, expiry_date, vendorId, memoId]
+            [title, content, department, category, priority, memo_type, expiry_date, memoId]
         );
 
         // 4. Refresh recipients
@@ -2279,33 +2282,8 @@ export async function updateRejectedMemo(memoId: number, data: FormData, submitN
             );
         }
 
-        // 5. Refresh budget info
-        await query(`DELETE FROM memo_budget_info  WHERE memo_id = ?`, [memoId]);
-        await query(`DELETE FROM memo_budget_items WHERE memo_id = ?`, [memoId]);
-        if (is_budget) {
-            const year_id         = data.get('year_id') as string;
-            const budget_category = data.get('budget_category') as string;
-            const other_category  = data.get('other_category') as string;
-            const budgetItems     = JSON.parse(data.get('budget_items') as string || '[]');
-            const itemCategories  = Array.from(new Set(budgetItems.map((i: any) => i.budget_category).filter(Boolean)));
-            const finalBudgetCategory = itemCategories.length > 0 ? itemCategories.join(', ') : budget_category;
-
-            await query(
-                `INSERT INTO memo_budget_info (memo_id, year_id, budget_category, other_category) VALUES (?, ?, ?, ?)`,
-                [memoId, year_id, finalBudgetCategory, other_category]
-            );
-            for (const item of budgetItems) {
-                const subtotal = (item.quantity || 1) * (item.amount || 0);
-                let finalDesc = item.description || '';
-                if (item.budget_category && !finalDesc.startsWith(`[${item.budget_category}]`)) {
-                    finalDesc = finalDesc ? `[${item.budget_category}] ${finalDesc}` : `[${item.budget_category}]`;
-                }
-                await query(
-                    `INSERT INTO memo_budget_items (memo_id, name, description, quantity, amount, total) VALUES (?, ?, ?, ?, ?, ?)`,
-                    [memoId, item.name, finalDesc, item.quantity || 1, item.amount || 0, subtotal]
-                );
-            }
-        }
+        // 5. Refresh the Financial Requisition
+        await saveRequisition(memoId, uuid, data);
 
         // 6. Attachments (remove existing / add new)
         await applyAttachmentChanges(memoId, uuid, data, userId);
@@ -2650,8 +2628,11 @@ export async function getAccountantFinanceMemos(statusFilter?: string) {
                 v.account_number as vendor_account_number, v.is_active as vendor_is_active,
                 (SELECT COALESCE(SUM(p.amount), 0) FROM memo_finance_payments p WHERE p.processing_id = fp.id) as paid_amount,
                 (SELECT JSON_ARRAYAGG(JSON_OBJECT('id', p.id, 'amount', p.amount, 'voucher_number', p.voucher_number,
-                                                  'payment_note', p.payment_note, 'paid_at', p.paid_at))
-                   FROM memo_finance_payments p WHERE p.processing_id = fp.id) as payments_json,
+                                                  'payment_note', p.payment_note, 'paid_at', p.paid_at,
+                                                  'vendor_id', p.vendor_id, 'payee_name', COALESCE(p.payee_name, pv.vendor_name)))
+                   FROM memo_finance_payments p
+                   LEFT JOIN inventory_vendor pv ON pv.vendor_id = p.vendor_id
+                  WHERE p.processing_id = fp.id) as payments_json,
                 fp.bank_name,
                 fp.account_name,
                 fp.account_number,
@@ -2679,11 +2660,48 @@ export async function getAccountantFinanceMemos(statusFilter?: string) {
             LEFT JOIN hr_staff hs ON u.staff_id = hs.StaffID
             LEFT JOIN hr_designation hd ON hs.DesignationID = hd.EntryID
             LEFT JOIN memo_budget_info bi ON m.id = bi.memo_id
-            -- The vendor Finance chose, else the vendor named on the memo
-            LEFT JOIN inventory_vendor v ON v.vendor_id = COALESCE(fp.vendor_id, m.vendor_id)
+            -- The payee Finance last chose, else the first vendor on the requisition items,
+            -- else (older memos) the vendor named on the memo
+            LEFT JOIN inventory_vendor v ON v.vendor_id = COALESCE(
+                fp.vendor_id,
+                (SELECT bv.vendor_id FROM memo_budget_items bv WHERE bv.memo_id = m.id AND bv.vendor_id IS NOT NULL ORDER BY bv.id LIMIT 1),
+                m.vendor_id)
             ${whereClause}
             ORDER BY fp.created_at DESC
         `, params) as any[];
+
+        // Amount requested from each vendor on the requisition items (a memo may pay several vendors)
+        const memoIds = memos.map(m => Number(m.memo_id));
+        const vendorRows = memoIds.length === 0 ? [] : await (query(`
+            SELECT bi.memo_id, bi.vendor_id, v.vendor_name, v.email_address, v.phone_number, v.address,
+                   v.bank_name, v.account_name, v.account_number, v.is_active,
+                   SUM(bi.total) AS requested, COUNT(*) AS item_count
+            FROM memo_budget_items bi
+            LEFT JOIN inventory_vendor v ON v.vendor_id = bi.vendor_id
+            WHERE bi.memo_id IN (${memoIds.map(() => '?').join(',')})
+            GROUP BY bi.memo_id, bi.vendor_id, v.vendor_name, v.email_address, v.phone_number, v.address,
+                     v.bank_name, v.account_name, v.account_number, v.is_active
+            ORDER BY MIN(bi.id)
+        `, memoIds) as Promise<any[]>).catch(() => [] as any[]);
+        const vendorsByMemo = new Map<number, any[]>();
+        for (const r of vendorRows) {
+            const list = vendorsByMemo.get(Number(r.memo_id)) ?? [];
+            list.push({
+                vendor_id: r.vendor_id === null ? null : Number(r.vendor_id),
+                vendor_name: r.vendor_name ?? null,
+                email: r.email_address ?? null,
+                phone: r.phone_number ?? null,
+                address: r.address ?? null,
+                bank_name: r.bank_name ?? null,
+                account_name: r.account_name ?? null,
+                account_number: r.account_number ?? null,
+                is_active: r.is_active === null ? true : Boolean(Number(r.is_active)),
+                requested: Number(r.requested) || 0,
+                item_count: Number(r.item_count) || 0,
+            });
+            vendorsByMemo.set(Number(r.memo_id), list);
+        }
+        for (const m of memos) m.item_vendors = vendorsByMemo.get(Number(m.memo_id)) ?? [];
 
         // Imprest flags, fetched separately so the queue still loads before the imprest migration
         const imprestRows = await (query(`
@@ -2846,8 +2864,18 @@ export async function updateFinanceMemoProcessingStatus(processingId: number, in
         }
         record = rows[0];
 
-        // Registered vendor being paid. One deactivated after it was linked may stay linked.
-        const vendorId = await resolveVendorId(input.payee?.vendorId ?? null, record.vendor_id);
+        // Registered vendor being paid. One deactivated after it was linked (as the payee or
+        // on a requisition item of this memo) may still be paid.
+        const requestedVendorId = Number(input.payee?.vendorId) || null;
+        let knownVendorId: number | null = record.vendor_id;
+        if (requestedVendorId && requestedVendorId !== Number(record.vendor_id)) {
+            const [itemVendorRows] = await connection.execute(
+                'SELECT 1 FROM memo_budget_items WHERE memo_id = ? AND vendor_id = ? LIMIT 1',
+                [record.memo_id, requestedVendorId]
+            ) as any[];
+            if (itemVendorRows.length > 0) knownVendorId = requestedVendorId;
+        }
+        const vendorId = await resolveVendorId(requestedVendorId, knownVendorId);
 
         const [paidRows] = await connection.execute(
             'SELECT COALESCE(SUM(amount), 0) AS paid FROM memo_finance_payments WHERE processing_id = ?',
@@ -2883,8 +2911,9 @@ export async function updateFinanceMemoProcessingStatus(processingId: number, in
         if (paying) {
             newVoucher = await nextVoucherNumber(connection);
             await connection.execute(
-                'INSERT INTO memo_finance_payments (processing_id, amount, voucher_number, payment_note, recorded_by) VALUES (?, ?, ?, ?, ?)',
-                [processingId, koboToNaira(payKobo!), newVoucher, paymentNote || null, userId]
+                // Each voucher records who it pays: a memo may pay several vendors
+                'INSERT INTO memo_finance_payments (processing_id, vendor_id, payee_name, amount, voucher_number, payment_note, recorded_by) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                [processingId, vendorId, payeeName || null, koboToNaira(payKobo!), newVoucher, paymentNote || null, userId]
             );
         }
 
@@ -2952,7 +2981,7 @@ export async function updateFinanceMemoProcessingStatus(processingId: number, in
         // Notify creator
         let message = `Financial processing for your memo "${record.title}" is now: ${finalStatus}.`;
         if (paying) {
-            message += ` ${formatNaira(payKobo!)} was paid (Payment Voucher ${newVoucher}).`;
+            message += ` ${formatNaira(payKobo!)} was paid${payeeName ? ` to ${payeeName}` : ''} (Payment Voucher ${newVoucher}).`;
             if (effectiveTotal - paidKobo > 0) message += ` ${formatNaira(effectiveTotal - paidKobo)} is left to be settled later.`;
         }
         if (imprestMarked) {

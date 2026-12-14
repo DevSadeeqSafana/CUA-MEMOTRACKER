@@ -184,12 +184,12 @@ function ReplyComposer({ memoId, memoTitle, state, onClose }: { memoId: number; 
     };
 
     return (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/60 p-0 backdrop-blur-sm sm:items-center sm:p-4" onClick={onClose}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-[2.5vw] backdrop-blur-sm md:p-4" onClick={onClose}>
             <div
                 role="dialog"
                 aria-modal="true"
                 aria-label={state.title}
-                className="flex max-h-[95vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-slate-200 bg-white shadow-2xl sm:rounded-2xl"
+                className="modal-panel flex max-h-[95vh] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
                 onClick={e => e.stopPropagation()}
             >
                 <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-5 py-4">

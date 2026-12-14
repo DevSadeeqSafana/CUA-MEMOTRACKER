@@ -1,8 +1,9 @@
 import { query } from '@/lib/db';
 import { getFinanceReport, type FinanceReportFilters } from '@/lib/finance-report';
+import { memoInvolvesVendorSql } from '@/lib/vendor-data';
 
-// Consolidated vendor report: one row per vendor, adding up every memo in the finance
-// queue raised for that vendor (Finance's chosen vendor, else the vendor on the memo).
+// Consolidated vendor report: one row per vendor, adding up that vendor's share of every
+// memo in the finance queue (a memo may pay several vendors: see FinanceVendorSplit).
 // Uses the same figures as the Finance Report, so the two always agree:
 // - Invoice amount: the total the Accountant set, else the memo's budget items total
 // - Rejected memos are left out
@@ -45,20 +46,23 @@ export async function getVendorReport(filters: Pick<FinanceReportFilters, 'from'
     const map = new Map<string, Acc>();
     for (const o of report.obligations) {
         if (o.status === 'Rejected') continue;
-        const key = o.vendorId ? `v${o.vendorId}` : 'none';
-        const acc = map.get(key) ?? {
-            vendorId: o.vendorId,
-            name: (o.vendorId && names.get(o.vendorId)) || (o.vendorId ? `Vendor #${o.vendorId}` : 'Payees not on the vendor list'),
-            invoice: 0, paid: 0, balance: 0, memos: [], invoiceK: 0, paidK: 0, balanceK: 0,
-        };
-        acc.invoiceK += kobo(o.expected);
-        acc.paidK += kobo(o.paid);
-        acc.balanceK += kobo(o.balance);
-        acc.memos.push({
-            processingId: o.processingId, uuid: o.uuid, reference: o.reference, title: o.title, payee: o.payee,
-            status: o.status, routedAt: o.routedAt, invoice: o.expected, paid: o.paid, balance: o.balance,
-        });
-        map.set(key, acc);
+        for (const x of o.splits) {
+            const key = x.vendorId ? `v${x.vendorId}` : 'none';
+            const acc = map.get(key) ?? {
+                vendorId: x.vendorId,
+                name: (x.vendorId && (names.get(x.vendorId) || x.label)) || 'Payees not on the vendor list',
+                invoice: 0, paid: 0, balance: 0, memos: [], invoiceK: 0, paidK: 0, balanceK: 0,
+            };
+            acc.invoiceK += kobo(x.expected);
+            acc.paidK += kobo(x.paid);
+            acc.balanceK += kobo(x.balance);
+            acc.memos.push({
+                processingId: o.processingId, uuid: o.uuid, reference: o.reference, title: o.title,
+                payee: x.vendorId ? x.label : (o.payee || x.label),
+                status: o.status, routedAt: o.routedAt, invoice: x.expected, paid: x.paid, balance: x.balance,
+            });
+            map.set(key, acc);
+        }
     }
 
     let invoiceK = 0, paidK = 0, balanceK = 0, memos = 0;
@@ -77,10 +81,12 @@ export async function getVendorReport(filters: Pick<FinanceReportFilters, 'from'
 /** Vendors that have at least one memo in the finance queue (for the "one vendor" picker). */
 export async function listVendorsInFinanceQueue(): Promise<{ id: number; name: string }[]> {
     const rows = await query(`
-        SELECT DISTINCT v.vendor_id, v.vendor_name
-        FROM memo_finance_processing fp
-        JOIN memos m ON m.id = fp.memo_id
-        JOIN inventory_vendor v ON v.vendor_id = COALESCE(fp.vendor_id, m.vendor_id)
+        SELECT v.vendor_id, v.vendor_name
+        FROM inventory_vendor v
+        WHERE EXISTS (
+            SELECT 1 FROM memo_finance_processing fp JOIN memos m ON m.id = fp.memo_id
+            WHERE ${memoInvolvesVendorSql('m', 'v.vendor_id')}
+        )
         ORDER BY v.vendor_name ASC
     `) as { vendor_id: number; vendor_name: string | null }[];
     return rows.map(r => ({ id: Number(r.vendor_id), name: r.vendor_name || `Vendor #${r.vendor_id}` }));

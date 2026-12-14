@@ -22,7 +22,7 @@ export default async function MemoCenterPage({
         SELECT m.id, m.uuid, m.title, m.reference_number, m.content, m.priority, m.memo_type, m.category, m.status, m.created_at, m.department,
                COALESCE(CONCAT(hs.FirstName, ' ', IFNULL(CONCAT(hs.MiddleName, ' '), ''), hs.Surname), u.username) as creator_name,
                mr.read_at, mr.acknowledged_at,
-               (SELECT COUNT(*) FROM memo_budget_info bi WHERE bi.memo_id = m.id) > 0 as is_budget_memo,
+               EXISTS (SELECT 1 FROM memo_budget_items bit WHERE bit.memo_id = m.id) as is_budget_memo,
                (SELECT COUNT(*) FROM attachments a WHERE a.memo_id = m.id) as attachment_count
         FROM memos m
         JOIN memo_recipients mr ON m.id = mr.memo_id
@@ -37,7 +37,7 @@ export default async function MemoCenterPage({
         SELECT m.id, m.uuid, m.title, m.reference_number, m.content, m.priority, m.memo_type, m.category, m.status, m.created_at, m.department,
                COALESCE(CONCAT(hs.FirstName, ' ', IFNULL(CONCAT(hs.MiddleName, ' '), ''), hs.Surname), u.username) as creator_name,
                a.step_order, a.id as approval_id,
-               (SELECT COUNT(*) FROM memo_budget_info bi WHERE bi.memo_id = m.id) > 0 as is_budget_memo,
+               EXISTS (SELECT 1 FROM memo_budget_items bit WHERE bit.memo_id = m.id) as is_budget_memo,
                (SELECT COUNT(*) FROM attachments a WHERE a.memo_id = m.id) as attachment_count
         FROM memos m 
         JOIN memo_approvals a ON m.id = a.memo_id 
@@ -60,7 +60,7 @@ export default async function MemoCenterPage({
                COALESCE(CONCAT(hs.FirstName, ' ', IFNULL(CONCAT(hs.MiddleName, ' '), ''), hs.Surname), u.username) as creator_name,
                c.created_at as forwarded_at, c.id as consultation_id,
                COALESCE(CONCAT(fhs.FirstName, ' ', IFNULL(CONCAT(fhs.MiddleName, ' '), ''), fhs.Surname), fu.username) as forwarded_by, 
-               (SELECT COUNT(*) FROM memo_budget_info bi WHERE bi.memo_id = m.id) > 0 as is_budget_memo,
+               EXISTS (SELECT 1 FROM memo_budget_items bit WHERE bit.memo_id = m.id) as is_budget_memo,
                (SELECT COUNT(*) FROM attachments a WHERE a.memo_id = m.id) as attachment_count
         FROM memos m
         JOIN memo_consultations c ON m.id = c.memo_id
@@ -80,7 +80,7 @@ export default async function MemoCenterPage({
     const createdQ = query(`
         SELECT m.id, m.uuid, m.title, m.reference_number, m.content, m.priority, m.memo_type, m.category, m.status, m.created_at, m.department,
                COALESCE(CONCAT(hs.FirstName, ' ', IFNULL(CONCAT(hs.MiddleName, ' '), ''), hs.Surname), u.username) as creator_name,
-               (SELECT COUNT(*) FROM memo_budget_info bi WHERE bi.memo_id = m.id) > 0 as is_budget_memo,
+               EXISTS (SELECT 1 FROM memo_budget_items bit WHERE bit.memo_id = m.id) as is_budget_memo,
                (SELECT COUNT(*) FROM attachments a WHERE a.memo_id = m.id) as attachment_count
         FROM memos m
         JOIN memo_system_users u ON m.created_by = u.id
@@ -94,7 +94,7 @@ export default async function MemoCenterPage({
         SELECT m.id, m.uuid, m.title, m.reference_number, m.content, m.priority, m.memo_type, m.category, m.status, m.created_at, m.department,
                COALESCE(CONCAT(hs.FirstName, ' ', IFNULL(CONCAT(hs.MiddleName, ' '), ''), hs.Surname), u.username) as creator_name,
                a.status as my_decision, a.processed_at as decided_at, a.step_order,
-               (SELECT COUNT(*) FROM memo_budget_info bi WHERE bi.memo_id = m.id) > 0 as is_budget_memo,
+               EXISTS (SELECT 1 FROM memo_budget_items bit WHERE bit.memo_id = m.id) as is_budget_memo,
                (SELECT COUNT(*) FROM attachments att WHERE att.memo_id = m.id) as attachment_count
         FROM memos m
         JOIN memo_approvals a ON m.id = a.memo_id
@@ -111,7 +111,7 @@ export default async function MemoCenterPage({
                COALESCE(CONCAT(hs.FirstName, ' ', IFNULL(CONCAT(hs.MiddleName, ' '), ''), hs.Surname), u.username) as creator_name,
                MAX(mr.created_at) as replied_at,
                SUM(rr.read_at IS NULL) as unread_replies,
-               (SELECT COUNT(*) FROM memo_budget_info bi WHERE bi.memo_id = m.id) > 0 as is_budget_memo,
+               EXISTS (SELECT 1 FROM memo_budget_items bit WHERE bit.memo_id = m.id) as is_budget_memo,
                (SELECT COUNT(*) FROM attachments att WHERE att.memo_id = m.id) as attachment_count
         FROM memo_reply_recipients rr
         JOIN memo_replies mr ON mr.id = rr.reply_id

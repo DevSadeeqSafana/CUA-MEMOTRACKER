@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo } from 'react';
+import { useState, useMemo, type ReactNode } from 'react';
 import VendorPicker from '@/components/vendors/VendorPicker';
 import type { VendorOption } from '@/lib/vendor-data';
 import Link from 'next/link';
@@ -32,7 +32,7 @@ import { updateFinanceMemoProcessingStatus } from '@/lib/actions';
 import toast from 'react-hot-toast';
 
 
-// Vendor attached to a finance queue row (Finance's choice, else the memo's vendor)
+// Vendor attached to a finance queue row (Finance's last payee, else the first item vendor, else an older memo's vendor)
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function vendorFromRow(memo: any): VendorOption | null {
     if (!memo?.vendor_id) return null;
@@ -61,7 +61,22 @@ const parseAmountInput = (value: string): number | null => {
     return Number.isFinite(n) ? n : NaN;
 };
 
-type FinancePayment = { id: number; amount: string | number; voucher_number: string; payment_note: string | null; paid_at: string };
+type FinancePayment = { id: number; amount: string | number; voucher_number: string; payment_note: string | null; paid_at: string; vendor_id?: number | null; payee_name?: string | null };
+
+// A vendor named on the memo's requisition items, with what the items ask for it
+type ItemVendor = {
+    vendor_id: number | null; vendor_name: string | null; email: string | null; phone: string | null; address: string | null;
+    bank_name: string | null; account_name: string | null; account_number: string | null; is_active: boolean;
+    requested: number; item_count: number;
+};
+const memoItemVendors = (m: any): ItemVendor[] => (Array.isArray(m?.item_vendors) ? m.item_vendors : []);
+const itemVendorOption = (v: ItemVendor): VendorOption => ({
+    id: Number(v.vendor_id),
+    name: v.vendor_name || `Vendor #${v.vendor_id}`,
+    email: v.email, phone: v.phone, address: v.address,
+    bankName: v.bank_name, accountName: v.account_name, accountNumber: v.account_number,
+    isActive: v.is_active,
+});
 
 // Total owed: the accountant's figure, otherwise the memo's budget items total
 const memoTotal = (m: any) => Number(m.total_amount ?? 0) > 0 ? Number(m.total_amount) : (parseFloat(m.total_budget_amount) || 0);
@@ -72,6 +87,9 @@ const memoPayments = (m: any): FinancePayment[] => {
     if (!Array.isArray(list)) return [];
     return [...list].sort((a, b) => new Date(a.paid_at).getTime() - new Date(b.paid_at).getTime());
 };
+// Amount already paid to one vendor (vouchers that name it as payee)
+const paidToVendor = (m: any, vendorId: number) =>
+    memoPayments(m).filter(p => Number(p.vendor_id) === vendorId).reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
 
 // Suggestions for the bank name field (free text is still allowed).
 const NIGERIAN_BANKS = [
@@ -82,6 +100,28 @@ const NIGERIAN_BANKS = [
     'Taj Bank', 'Titan Trust Bank', 'Union Bank of Nigeria', 'United Bank for Africa (UBA)', 'Unity Bank', 'Wema Bank',
     'Zenith Bank'
 ];
+
+// A numbered card grouping one part of the processing form
+function ModalSection({ step, title, aside, className, children }: {
+    step: number;
+    title: string;
+    aside?: ReactNode;
+    className?: string;
+    children: ReactNode;
+}) {
+    return (
+        <section className={cn('rounded-2xl border border-slate-200 bg-white shadow-sm', className)}>
+            <header className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-slate-100 px-4 py-3">
+                <h4 className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-slate-700">
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#0b2a5b] text-[10px] text-white">{step}</span>
+                    {title}
+                </h4>
+                {aside}
+            </header>
+            <div className="space-y-4 p-4">{children}</div>
+        </section>
+    );
+}
 
 interface AccountantProcessingViewProps {
     initialMemos: any[];
@@ -158,20 +198,45 @@ export default function AccountantProcessingView({ initialMemos }: AccountantPro
     const pageStart = (currentPage - 1) * FINANCE_QUEUE_PAGE_SIZE;
     const pagedMemos = filteredMemos.slice(pageStart, pageStart + FINANCE_QUEUE_PAGE_SIZE);
 
+    // Make a registered vendor the payee of the next voucher, filling its address and bank details
+    const choosePayeeVendor = (v: VendorOption | null) => {
+        setPayeeVendor(v);
+        if (!v) {
+            setPayeeMode(null);
+            setPayeeName(''); setPayeeAddress('');
+            return;
+        }
+        setPayeeMode('vendor');
+        setPayeeName(v.name);
+        setPayeeAddress(v.address || '');
+        setBankName(v.bankName || '');
+        setAccountName(v.accountName || '');
+        setAccountNumber(v.accountNumber || '');
+    };
+
     const openProcessingModal = (memo: any) => {
         setActiveModalMemo(memo);
         setProcessingStatus(memo.processing_status || 'Pending Processing');
-        // Saved details win; otherwise pre-fill from the vendor (Finance's choice, else the memo's)
-        const vendor = vendorFromRow(memo);
-        setPayeeVendor(vendor);
-        setBankName(memo.bank_name || vendor?.bankName || '');
-        setAccountName(memo.account_name || vendor?.accountName || '');
-        setAccountNumber(memo.account_number || vendor?.accountNumber || '');
         setProcessingNotes(memo.processing_notes || '');
-        setPayeeName(memo.payee_name || vendor?.name || '');
-        setPayeeAddress(memo.payee_address || vendor?.address || '');
-        // A saved payee with no vendor link was entered by hand
-        setPayeeMode(vendor ? 'vendor' : memo.payee_name ? 'other' : null);
+
+        // A memo may pay several vendors, one voucher each. Start with the first vendor on
+        // the requisition that still has a balance; otherwise the last payee saved.
+        const nextVendor = memoItemVendors(memo).find(v =>
+            v.vendor_id && v.requested - paidToVendor(memo, Number(v.vendor_id)) > 0.004);
+        const saved = vendorFromRow(memo);
+        if (nextVendor && Number(nextVendor.vendor_id) !== Number(memo.finance_vendor_id)) {
+            choosePayeeVendor(itemVendorOption(nextVendor));
+        } else {
+            // Saved details win; otherwise pre-fill from the vendor
+            setPayeeVendor(saved);
+            setBankName(memo.bank_name || saved?.bankName || '');
+            setAccountName(memo.account_name || saved?.accountName || '');
+            setAccountNumber(memo.account_number || saved?.accountNumber || '');
+            setPayeeName(memo.payee_name || saved?.name || '');
+            setPayeeAddress(memo.payee_address || saved?.address || '');
+            // A saved payee with no vendor link was entered by hand
+            setPayeeMode(saved ? 'vendor' : memo.payee_name ? 'other' : null);
+        }
         const total = memoTotal(memo);
         setTotalAmount(total > 0 ? String(total) : '');
         setPayAmount('');
@@ -181,6 +246,7 @@ export default function AccountantProcessingView({ initialMemos }: AccountantPro
 
     // ── Derived values for the open memo ──
     const modalPayments = activeModalMemo ? memoPayments(activeModalMemo) : [];
+    const modalItemVendors = activeModalMemo ? memoItemVendors(activeModalMemo).filter(v => v.vendor_id) : [];
     const paidSoFarKobo = activeModalMemo ? toKobo(memoPaid(activeModalMemo)) : 0;
     const totalParsed = parseAmountInput(totalAmount);
     const payParsed = parseAmountInput(payAmount);
@@ -513,7 +579,11 @@ export default function AccountantProcessingView({ initialMemos }: AccountantPro
                                                             Part approved of {naira(Number(memo.requested_amount))}
                                                         </span>
                                                     )}
-                                                    {(memo.payee_name || memo.vendor_name) && (
+                                                    {memoItemVendors(memo).filter(v => v.vendor_id).length > 1 ? (
+                                                        <span className="text-[10px] text-slate-500 font-semibold line-clamp-1" title={memoItemVendors(memo).map(v => v.vendor_name).filter(Boolean).join(', ')}>
+                                                            To: {memoItemVendors(memo).filter(v => v.vendor_id).length} vendors
+                                                        </span>
+                                                    ) : (memo.payee_name || memo.vendor_name) && (
                                                         <span className="text-[10px] text-slate-500 font-semibold line-clamp-1">To: {memo.payee_name || memo.vendor_name}</span>
                                                     )}
                                                     {memo.budget_items_count > 0 && (
@@ -581,7 +651,7 @@ export default function AccountantProcessingView({ initialMemos }: AccountantPro
             {/* Interactive Update Modal */}
             {activeModalMemo && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
-                    <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-5xl max-h-[94vh] flex flex-col overflow-hidden">
+                    <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 modal-panel max-h-[94vh] flex flex-col overflow-hidden">
                         {/* Modal Header */}
                         <div className="bg-gradient-to-r from-[#0b2a5b] to-[#0f172a] px-6 py-5 text-white flex items-start justify-between gap-4">
                             <div className="min-w-0">
@@ -607,207 +677,234 @@ export default function AccountantProcessingView({ initialMemos }: AccountantPro
                         </div>
 
                         {/* Modal Body */}
-                        <div className="p-5 md:p-6 overflow-y-auto">
-                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                                {/* ── Left: who is being paid ── */}
-                                <div className="space-y-5">
-                                    {/* Payee */}
-                                    <div>
-                                        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 mb-2">
-                                            <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">Payee (Vendor / Company / Organisation)</label>
-                                            <span className={cn('text-[10px] font-bold', needsPaymentDetails ? 'text-rose-500' : 'text-slate-400')}>
-                                                {needsPaymentDetails ? 'Required to pay' : 'Required before payment'}
-                                            </span>
-                                        </div>
-                                        <div className="space-y-3">
-                                            {payeeMode === 'other' ? (
-                                                <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-100 bg-amber-50/60 px-3 py-2">
-                                                    <span className="text-[11px] font-bold text-amber-700">Other payee: not a registered vendor</span>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => { setPayeeMode(null); setPayeeName(''); setPayeeAddress(''); }}
-                                                        className="shrink-0 text-[10px] font-black uppercase tracking-widest text-[#1a5aa6] hover:underline"
-                                                    >
-                                                        Choose from vendor list
-                                                    </button>
-                                                </div>
-                                            ) : (
-                                                <div>
-                                                    <span className="block text-[10px] font-bold uppercase text-slate-400 mb-1">Vendor</span>
-                                                    <VendorPicker
-                                                        value={payeeVendor}
-                                                        compact
-                                                        hideContact
-                                                        placeholder="Search vendors by name…"
-                                                        onOther={() => {
-                                                            // Start the manual entry clean if a vendor had filled the form
-                                                            if (payeeVendor) {
-                                                                setPayeeName(''); setPayeeAddress('');
-                                                                setBankName(''); setAccountName(''); setAccountNumber('');
-                                                            }
-                                                            setPayeeVendor(null);
-                                                            setPayeeMode('other');
-                                                        }}
-                                                        onChange={v => {
-                                                            setPayeeVendor(v);
-                                                            if (!v) {
-                                                                setPayeeMode(null);
-                                                                setPayeeName(''); setPayeeAddress('');
-                                                                return;
-                                                            }
-                                                            setPayeeMode('vendor');
-                                                            setPayeeName(v.name);
-                                                            setPayeeAddress(v.address || '');
-                                                            if (v.bankName) setBankName(v.bankName);
-                                                            if (v.accountName) setAccountName(v.accountName);
-                                                            if (v.accountNumber) setAccountNumber(v.accountNumber);
-                                                        }}
-                                                    />
-                                                    {activeModalMemo?.memo_vendor_id && payeeVendor && payeeVendor.id !== Number(activeModalMemo.memo_vendor_id) && (
-                                                        <p className="mt-1 text-[10px] font-semibold text-amber-600">Different from the vendor named on the memo.</p>
-                                                    )}
-                                                    {!payeeMode && (
-                                                        <p className={cn('mt-1 text-[10px] font-semibold', needsPaymentDetails ? 'text-rose-500' : 'text-slate-400')}>
-                                                            Pick a registered vendor, or choose &ldquo;Other&rdquo; at the bottom of the list to enter the payee yourself.
-                                                        </p>
-                                                    )}
-                                                </div>
-                                            )}
-
-                                            {/* Manual entry ("Other"): name and address */}
-                                            {payeeMode === 'other' && (
-                                                <div>
-                                                    <label htmlFor="fp-payee-name" className="block text-[10px] font-bold uppercase text-slate-400 mb-1">Payee name</label>
-                                                    <input
-                                                        id="fp-payee-name"
-                                                        type="text"
-                                                        autoFocus
-                                                        value={payeeName}
-                                                        onChange={e => setPayeeName(e.target.value)}
-                                                        maxLength={200}
-                                                        placeholder="e.g. Sahara Office Supplies Ltd"
-                                                        className={cn(
-                                                            'w-full px-3 py-2.5 bg-white border rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:border-blue-600 transition-all',
-                                                            needsPaymentDetails && !payeeName.trim() ? 'border-rose-300' : 'border-slate-200'
-                                                        )}
-                                                    />
-                                                </div>
-                                            )}
-                                            {/* Address: typed for "Other"; pre-filled (and editable) for a vendor */}
-                                            {payeeMode && (
-                                                <div>
-                                                    <label htmlFor="fp-payee-address" className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
-                                                        {payeeMode === 'vendor' ? 'Vendor address' : 'Payee address'}
-                                                    </label>
-                                                    <textarea
-                                                        id="fp-payee-address"
-                                                        value={payeeAddress}
-                                                        onChange={e => setPayeeAddress(e.target.value)}
-                                                        maxLength={500}
-                                                        rows={2}
-                                                        placeholder="Street, city, state"
-                                                        className={cn(
-                                                            'w-full px-3 py-2.5 bg-white border rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:border-blue-600 transition-all resize-none',
-                                                            needsPaymentDetails && !payeeAddress.trim() ? 'border-rose-300' : 'border-slate-200'
-                                                        )}
-                                                    />
-                                                </div>
-                                            )}
-                                        </div>
-                                    </div>
-
-                                    {/* Beneficiary bank account */}
-                                    <div>
-                                        <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">Payee Bank Account</label>
-                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                            <div>
-                                                <label htmlFor="fp-bank-name" className="block text-[10px] font-bold uppercase text-slate-400 mb-1">Bank Name</label>
-                                                <input
-                                                    id="fp-bank-name"
-                                                    type="text"
-                                                    list="fp-bank-options"
-                                                    value={bankName}
-                                                    onChange={e => setBankName(e.target.value)}
-                                                    maxLength={120}
-                                                    placeholder="e.g. Access Bank"
-                                                    className={cn(
-                                                        'w-full px-3 py-2.5 bg-white border rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:border-blue-600 transition-all',
-                                                        needsPaymentDetails && !bankName.trim() ? 'border-rose-300' : 'border-slate-200'
-                                                    )}
-                                                />
-                                                <datalist id="fp-bank-options">
-                                                    {NIGERIAN_BANKS.map(bank => <option key={bank} value={bank} />)}
-                                                </datalist>
-                                            </div>
-                                            <div>
-                                                <label htmlFor="fp-account-number" className="block text-[10px] font-bold uppercase text-slate-400 mb-1">Account Number</label>
-                                                <input
-                                                    id="fp-account-number"
-                                                    type="text"
-                                                    inputMode="numeric"
-                                                    autoComplete="off"
-                                                    value={accountNumber}
-                                                    onChange={e => setAccountNumber(e.target.value.replace(/\D/g, '').slice(0, 10))}
-                                                    placeholder="10-digit NUBAN"
-                                                    className={cn(
-                                                        'w-full px-3 py-2.5 bg-white border rounded-xl text-xs font-mono font-bold tracking-wider text-slate-800 focus:outline-none focus:border-blue-600 transition-all',
-                                                        !accountNumberValid || (needsPaymentDetails && !accountNumber) ? 'border-rose-300' : 'border-slate-200'
-                                                    )}
-                                                />
-                                                {!accountNumberValid && (
-                                                    <p className="text-[10px] font-bold text-rose-500 mt-1">{accountNumber.length}/10 digits</p>
-                                                )}
-                                            </div>
-                                            <div className="sm:col-span-2">
-                                                <label htmlFor="fp-account-name" className="block text-[10px] font-bold uppercase text-slate-400 mb-1">Account Name</label>
-                                                <input
-                                                    id="fp-account-name"
-                                                    type="text"
-                                                    value={accountName}
-                                                    onChange={e => setAccountName(e.target.value)}
-                                                    maxLength={150}
-                                                    placeholder="Name on the bank account"
-                                                    className={cn(
-                                                        'w-full px-3 py-2.5 bg-white border rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:border-blue-600 transition-all',
-                                                        needsPaymentDetails && !accountName.trim() ? 'border-rose-300' : 'border-slate-200'
-                                                    )}
-                                                />
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                {/* ── Right: how much, and payments ── */}
-                                <div className="space-y-5">
-                                    {/* What the approver approved when sending it here */}
-                                    {(activeModalMemo.approved_amount != null || activeModalMemo.approval_remark) && (
-                                        <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 space-y-1.5">
-                                            <p className="text-[9px] font-black uppercase tracking-widest text-amber-700">
-                                                Approval{activeModalMemo.approval_sent_by ? ` by ${activeModalMemo.approval_sent_by}` : ''}
-                                                {activeModalMemo.approval_sent_at ? ` · ${new Date(activeModalMemo.approval_sent_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}` : ''}
-                                            </p>
-                                            {activeModalMemo.approved_amount != null && (
-                                                <p className="text-sm font-black text-slate-800">
-                                                    Approved {naira(Number(activeModalMemo.approved_amount))}
-                                                    {activeModalMemo.requested_amount != null && (
-                                                        <span className="font-semibold text-slate-500">
-                                                            {' '}of {naira(Number(activeModalMemo.requested_amount))} requested
-                                                            {Number(activeModalMemo.approved_amount) < Number(activeModalMemo.requested_amount) && (
-                                                                <span className="ml-1 text-amber-700">({Math.round((Number(activeModalMemo.approved_amount) / Number(activeModalMemo.requested_amount)) * 100)}%)</span>
-                                                            )}
-                                                        </span>
-                                                    )}
+                        <div className="p-5 md:p-6 overflow-y-auto bg-slate-50/70 space-y-5">
+                            {/* What the approver approved when sending it here */}
+                            {(activeModalMemo.approved_amount != null || activeModalMemo.approval_remark) && (
+                                <div className="rounded-2xl border border-amber-200 bg-amber-50/80 px-5 py-4 grid gap-x-8 gap-y-3 md:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]">
+                                    <div className="min-w-0">
+                                        <p className="text-[9px] font-black uppercase tracking-widest text-amber-700">
+                                            Approval{activeModalMemo.approval_sent_by ? ` by ${activeModalMemo.approval_sent_by}` : ''}
+                                            {activeModalMemo.approval_sent_at ? ` · ${new Date(activeModalMemo.approval_sent_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}` : ''}
+                                        </p>
+                                        {activeModalMemo.approved_amount != null && (
+                                            <>
+                                                <p className="mt-1 text-lg font-black text-slate-900">
+                                                    {naira(Number(activeModalMemo.approved_amount))}
+                                                    <span className="ml-1.5 text-xs font-bold text-slate-500">approved</span>
                                                 </p>
-                                            )}
-                                            {activeModalMemo.approval_remark && (
-                                                <CommentContent value={activeModalMemo.approval_remark} className="text-xs font-medium text-slate-700 break-words" />
+                                                {activeModalMemo.requested_amount != null && (
+                                                    <p className="text-[11px] font-semibold text-slate-500">
+                                                        of {naira(Number(activeModalMemo.requested_amount))} requested
+                                                        {Number(activeModalMemo.approved_amount) < Number(activeModalMemo.requested_amount) && (
+                                                            <span className="ml-1 font-black text-amber-700">({Math.round((Number(activeModalMemo.approved_amount) / Number(activeModalMemo.requested_amount)) * 100)}%)</span>
+                                                        )}
+                                                    </p>
+                                                )}
+                                            </>
+                                        )}
+                                    </div>
+                                    {activeModalMemo.approval_remark && (
+                                        <div className="min-w-0 md:border-l md:border-amber-200 md:pl-8">
+                                            <p className="text-[9px] font-black uppercase tracking-widest text-amber-700 mb-1">Remark</p>
+                                            <CommentContent value={activeModalMemo.approval_remark} className="text-xs font-medium text-slate-700 break-words" />
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+
+                            <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-5 items-start">
+                                {/* ── 1. Who is being paid ── */}
+                                <ModalSection
+                                    step={1}
+                                    title="Payee & Bank Account"
+                                    aside={
+                                        <span className={cn('text-[10px] font-bold', needsPaymentDetails ? 'text-rose-500' : 'text-slate-400')}>
+                                            {needsPaymentDetails ? 'Required to pay' : 'Required before payment'}
+                                        </span>
+                                    }
+                                >
+                                    {modalItemVendors.length > 0 && (
+                                        <div>
+                                            <p className="text-[10px] font-bold uppercase text-slate-400 mb-1">
+                                                Vendors on this memo{modalItemVendors.length > 1 ? ': one voucher each' : ''}
+                                            </p>
+                                            <div className="rounded-xl border border-slate-200 divide-y divide-slate-100">
+                                                {modalItemVendors.map(v => {
+                                                    const id = Number(v.vendor_id);
+                                                    const paidTo = paidToVendor(activeModalMemo, id);
+                                                    const left = Math.max(v.requested - paidTo, 0);
+                                                    const selected = payeeMode === 'vendor' && payeeVendor?.id === id;
+                                                    return (
+                                                        <button
+                                                            key={id}
+                                                            type="button"
+                                                            onClick={() => choosePayeeVendor(itemVendorOption(v))}
+                                                            aria-pressed={selected}
+                                                            className={cn(
+                                                                'w-full flex items-center justify-between gap-3 px-3 py-2 text-left transition-colors first:rounded-t-xl last:rounded-b-xl',
+                                                                selected ? 'bg-blue-50' : 'hover:bg-slate-50'
+                                                            )}
+                                                        >
+                                                            <span className="min-w-0">
+                                                                <span className="flex items-center gap-1.5 text-xs font-black text-slate-800 truncate">
+                                                                    {selected && <CheckCircle2 size={12} className="text-blue-600 shrink-0" />}
+                                                                    {v.vendor_name || `Vendor #${id}`}
+                                                                </span>
+                                                                <span className="block text-[10px] font-semibold text-slate-400 tabular-nums">
+                                                                    {v.item_count} item{v.item_count === 1 ? '' : 's'} · {naira(v.requested)}{paidTo > 0 ? ` · paid ${naira(paidTo)}` : ''}
+                                                                </span>
+                                                            </span>
+                                                            <span className={cn('shrink-0 text-[11px] font-black tabular-nums', left > 0 ? 'text-violet-700' : 'text-emerald-600')}>
+                                                                {left > 0 ? `${naira(left)} left` : 'Paid'}
+                                                            </span>
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    {payeeMode === 'other' ? (
+                                        <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-100 bg-amber-50/60 px-3 py-2">
+                                            <span className="text-[11px] font-bold text-amber-700">Other payee: not a registered vendor</span>
+                                            <button
+                                                type="button"
+                                                onClick={() => { setPayeeMode(null); setPayeeName(''); setPayeeAddress(''); }}
+                                                className="shrink-0 text-[10px] font-black uppercase tracking-widest text-[#1a5aa6] hover:underline"
+                                            >
+                                                Choose from vendor list
+                                            </button>
+                                        </div>
+                                    ) : (
+                                        <div>
+                                            <span className="block text-[10px] font-bold uppercase text-slate-400 mb-1">Vendor</span>
+                                            <VendorPicker
+                                                value={payeeVendor}
+                                                compact
+                                                hideContact
+                                                placeholder="Search vendors by name…"
+                                                onOther={() => {
+                                                    // Start the manual entry clean if a vendor had filled the form
+                                                    if (payeeVendor) {
+                                                        setPayeeName(''); setPayeeAddress('');
+                                                        setBankName(''); setAccountName(''); setAccountNumber('');
+                                                    }
+                                                    setPayeeVendor(null);
+                                                    setPayeeMode('other');
+                                                }}
+                                                onChange={choosePayeeVendor}
+                                            />
+                                            {!payeeMode && (
+                                                <p className={cn('mt-1 text-[10px] font-semibold', needsPaymentDetails ? 'text-rose-500' : 'text-slate-400')}>
+                                                    Pick a registered vendor, or choose &ldquo;Other&rdquo; at the bottom of the list to enter the payee yourself.
+                                                </p>
                                             )}
                                         </div>
                                     )}
 
-                                    {/* Amount summary */}
+                                    {/* Manual entry ("Other"): name */}
+                                    {payeeMode === 'other' && (
+                                        <div>
+                                            <label htmlFor="fp-payee-name" className="block text-[10px] font-bold uppercase text-slate-400 mb-1">Payee name</label>
+                                            <input
+                                                id="fp-payee-name"
+                                                type="text"
+                                                autoFocus
+                                                value={payeeName}
+                                                onChange={e => setPayeeName(e.target.value)}
+                                                maxLength={200}
+                                                placeholder="e.g. Sahara Office Supplies Ltd"
+                                                className={cn(
+                                                    'w-full px-3 py-2.5 bg-white border rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:border-blue-600 transition-all',
+                                                    needsPaymentDetails && !payeeName.trim() ? 'border-rose-300' : 'border-slate-200'
+                                                )}
+                                            />
+                                        </div>
+                                    )}
+                                    {/* Address: typed for "Other"; pre-filled (and editable) for a vendor */}
+                                    {payeeMode && (
+                                        <div>
+                                            <label htmlFor="fp-payee-address" className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                                                {payeeMode === 'vendor' ? 'Vendor address' : 'Payee address'}
+                                            </label>
+                                            <textarea
+                                                id="fp-payee-address"
+                                                value={payeeAddress}
+                                                onChange={e => setPayeeAddress(e.target.value)}
+                                                maxLength={500}
+                                                rows={2}
+                                                placeholder="Street, city, state"
+                                                className={cn(
+                                                    'w-full px-3 py-2.5 bg-white border rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:border-blue-600 transition-all resize-none',
+                                                    needsPaymentDetails && !payeeAddress.trim() ? 'border-rose-300' : 'border-slate-200'
+                                                )}
+                                            />
+                                        </div>
+                                    )}
+
+                                    {/* Beneficiary bank account */}
+                                    <div className="pt-4 border-t border-slate-100 space-y-3">
+                                        <p className="text-[10px] font-black uppercase tracking-widest text-slate-500">Bank account</p>
+                                        <div>
+                                            <label htmlFor="fp-bank-name" className="block text-[10px] font-bold uppercase text-slate-400 mb-1">Bank Name</label>
+                                            <input
+                                                id="fp-bank-name"
+                                                type="text"
+                                                list="fp-bank-options"
+                                                value={bankName}
+                                                onChange={e => setBankName(e.target.value)}
+                                                maxLength={120}
+                                                placeholder="e.g. Access Bank"
+                                                className={cn(
+                                                    'w-full px-3 py-2.5 bg-white border rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:border-blue-600 transition-all',
+                                                    needsPaymentDetails && !bankName.trim() ? 'border-rose-300' : 'border-slate-200'
+                                                )}
+                                            />
+                                            <datalist id="fp-bank-options">
+                                                {NIGERIAN_BANKS.map(bank => <option key={bank} value={bank} />)}
+                                            </datalist>
+                                        </div>
+                                        <div>
+                                            <label htmlFor="fp-account-number" className="block text-[10px] font-bold uppercase text-slate-400 mb-1">Account Number</label>
+                                            <input
+                                                id="fp-account-number"
+                                                type="text"
+                                                inputMode="numeric"
+                                                autoComplete="off"
+                                                value={accountNumber}
+                                                onChange={e => setAccountNumber(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                                                placeholder="10-digit NUBAN"
+                                                className={cn(
+                                                    'w-full px-3 py-2.5 bg-white border rounded-xl text-xs font-mono font-bold tracking-wider text-slate-800 focus:outline-none focus:border-blue-600 transition-all',
+                                                    !accountNumberValid || (needsPaymentDetails && !accountNumber) ? 'border-rose-300' : 'border-slate-200'
+                                                )}
+                                            />
+                                            {!accountNumberValid && (
+                                                <p className="text-[10px] font-bold text-rose-500 mt-1">{accountNumber.length}/10 digits</p>
+                                            )}
+                                        </div>
+                                        <div>
+                                            <label htmlFor="fp-account-name" className="block text-[10px] font-bold uppercase text-slate-400 mb-1">Account Name</label>
+                                            <input
+                                                id="fp-account-name"
+                                                type="text"
+                                                value={accountName}
+                                                onChange={e => setAccountName(e.target.value)}
+                                                maxLength={150}
+                                                placeholder="Name on the bank account"
+                                                className={cn(
+                                                    'w-full px-3 py-2.5 bg-white border rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:border-blue-600 transition-all',
+                                                    needsPaymentDetails && !accountName.trim() ? 'border-rose-300' : 'border-slate-200'
+                                                )}
+                                            />
+                                        </div>
+                                    </div>
+                                </ModalSection>
+
+                                {/* ── 2. How much, and payments ── */}
+                                <ModalSection step={2} title="Amount & Payment">
                                     <div>
-                                        <label htmlFor="fp-total" className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">Total Amount Owed (NGN)</label>
+                                        <label htmlFor="fp-total" className="block text-[10px] font-bold uppercase text-slate-400 mb-1">Total amount owed (NGN)</label>
                                         <input
                                             id="fp-total"
                                             type="text"
@@ -825,33 +922,35 @@ export default function AccountantProcessingView({ initialMemos }: AccountantPro
                                                 Budget items on the memo total {naira(Number(activeModalMemo.total_budget_amount))}.
                                             </p>
                                         )}
-                                        <div className="grid grid-cols-3 gap-2 mt-3">
-                                            <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
-                                                <p className="text-[9px] font-black uppercase tracking-wider text-slate-400">Total</p>
-                                                <p className="text-xs sm:text-sm font-black text-slate-800 break-all">{naira(totalKobo / 100)}</p>
-                                            </div>
-                                            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5">
-                                                <p className="text-[9px] font-black uppercase tracking-wider text-emerald-600">Paid so far</p>
-                                                <p className="text-xs sm:text-sm font-black text-emerald-700 break-all">{naira(paidSoFarKobo / 100)}</p>
-                                            </div>
-                                            <div className="rounded-xl border border-violet-200 bg-violet-50 px-3 py-2.5">
-                                                <p className="text-[9px] font-black uppercase tracking-wider text-violet-600">Balance</p>
-                                                <p className="text-xs sm:text-sm font-black text-violet-700 break-all">{naira(balanceBeforeKobo / 100)}</p>
-                                            </div>
-                                        </div>
                                     </div>
+
+                                    {/* Summary */}
+                                    <dl className="rounded-xl border border-slate-200 divide-y divide-slate-100 text-xs">
+                                        <div className="flex items-center justify-between gap-3 px-3 py-2">
+                                            <dt className="font-bold text-slate-500">Total</dt>
+                                            <dd className="font-black text-slate-800 tabular-nums">{naira(totalKobo / 100)}</dd>
+                                        </div>
+                                        <div className="flex items-center justify-between gap-3 px-3 py-2">
+                                            <dt className="font-bold text-emerald-600">Paid so far</dt>
+                                            <dd className="font-black text-emerald-700 tabular-nums">{naira(paidSoFarKobo / 100)}</dd>
+                                        </div>
+                                        <div className="flex items-center justify-between gap-3 px-3 py-2 bg-violet-50/60 rounded-b-xl">
+                                            <dt className="font-bold text-violet-600">Balance</dt>
+                                            <dd className="text-sm font-black text-violet-700 tabular-nums">{naira(balanceBeforeKobo / 100)}</dd>
+                                        </div>
+                                    </dl>
 
                                     {/* Payment history */}
                                     {modalPayments.length > 0 && (
                                         <div>
-                                            <p className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">Payments Made</p>
+                                            <p className="text-[10px] font-bold uppercase text-slate-400 mb-1">Payments made</p>
                                             <div className="rounded-xl border border-slate-200 divide-y divide-slate-100">
                                                 {modalPayments.map(p => (
                                                     <div key={p.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-3 py-2.5">
                                                         <div className="min-w-0">
                                                             <p className="text-xs font-black text-slate-800">{naira(Number(p.amount))}</p>
                                                             <p className="text-[10px] text-slate-400 font-medium">
-                                                                {formatDate(p.paid_at)}{p.payment_note ? ` · ${p.payment_note}` : ''}
+                                                                {p.payee_name ? `${p.payee_name} · ` : ''}{formatDate(p.paid_at)}{p.payment_note ? ` · ${p.payment_note}` : ''}
                                                             </p>
                                                         </div>
                                                         <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-slate-100 border border-slate-200 font-mono font-bold text-[10px] text-slate-700 rounded-md">
@@ -871,7 +970,7 @@ export default function AccountantProcessingView({ initialMemos }: AccountantPro
                                             <p className="text-xs font-bold text-emerald-800">This memo has been paid in full.</p>
                                         </div>
                                     ) : (
-                                        <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/60 p-4 space-y-3">
+                                        <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/60 p-3.5 space-y-3">
                                             <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                                                 <label htmlFor="fp-pay-now" className="text-xs font-bold text-slate-700 uppercase tracking-wider">Pay Now (NGN)</label>
                                                 <span className="text-[10px] font-bold text-slate-400">Optional · can be part of the balance</span>
@@ -885,7 +984,7 @@ export default function AccountantProcessingView({ initialMemos }: AccountantPro
                                                     onChange={e => setPayAmount(e.target.value.replace(/[^\d.,]/g, ''))}
                                                     placeholder="e.g. 400000"
                                                     className={cn(
-                                                        'flex-1 min-w-[10rem] px-3 py-2.5 bg-white border rounded-xl text-sm font-black text-slate-800 focus:outline-none focus:border-blue-600 transition-all',
+                                                        'flex-1 min-w-[9rem] px-3 py-2.5 bg-white border rounded-xl text-sm font-black text-slate-800 focus:outline-none focus:border-blue-600 transition-all',
                                                         (payParsed !== null && Number.isNaN(payParsed)) || payKobo > balanceBeforeKobo ? 'border-rose-300' : 'border-slate-200'
                                                     )}
                                                 />
@@ -920,96 +1019,95 @@ export default function AccountantProcessingView({ initialMemos }: AccountantPro
                                             )}
                                         </div>
                                     )}
-                                </div>
-                            </div>
+                                </ModalSection>
 
-                            {/* ── Imprest ── */}
-                            <div className="mt-6 pt-6 border-t border-slate-100">
-                                <label className={cn(
-                                    'flex items-start gap-3 rounded-xl border px-4 py-3 transition-colors',
-                                    isImprest ? 'border-amber-300 bg-amber-50/70' : 'border-slate-200 bg-white hover:bg-slate-50',
-                                    activeModalMemo.imprest_expense_count > 0 ? 'cursor-not-allowed' : 'cursor-pointer'
-                                )}>
-                                    <input
-                                        type="checkbox"
-                                        checked={isImprest}
-                                        disabled={activeModalMemo.imprest_expense_count > 0}
-                                        onChange={e => setIsImprest(e.target.checked)}
-                                        className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-[#0b2a5b]"
-                                    />
-                                    <span className="min-w-0">
-                                        <span className="block text-xs font-bold text-slate-800 uppercase tracking-wider">Mark as imprest</span>
-                                        <span className="block text-[11px] font-medium text-slate-500 mt-0.5">
-                                            The money paid on this memo is an advance to {activeModalMemo.creator_name || 'the requester'}.
-                                            They will record each expense against it, and it appears in the Imprest report.
-                                        </span>
-                                        {activeModalMemo.imprest_expense_count > 0 && (
-                                            <span className="block text-[11px] font-bold text-amber-700 mt-1">
-                                                {activeModalMemo.imprest_expense_count} expense(s) already recorded, so this cannot be unmarked.
-                                            </span>
+                                {/* ── 3. Status, imprest and notes ── */}
+                                <ModalSection step={3} title="Processing" className="lg:col-span-2 xl:col-span-1">
+                                    <div>
+                                        <p className="text-[10px] font-bold uppercase text-slate-400 mb-1">Status</p>
+                                        {hasPayments || paying ? (
+                                            <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                                                <p className="text-[11px] font-medium text-slate-500">Set automatically from the payments.</p>
+                                                {getStatusBadge(resultingStatus)}
+                                            </div>
+                                        ) : (
+                                            <div className="grid grid-cols-2 lg:grid-cols-4 xl:grid-cols-2 gap-2">
+                                                {[
+                                                    { id: 'Pending Processing', label: 'Pending', color: 'amber' },
+                                                    { id: 'In Progress', label: 'In Progress', color: 'blue' },
+                                                    { id: 'Processed', label: 'Processed', color: 'emerald' },
+                                                    { id: 'Rejected', label: 'Rejected', color: 'rose' }
+                                                ].map(item => (
+                                                    <button
+                                                        key={item.id}
+                                                        type="button"
+                                                        onClick={() => setProcessingStatus(item.id)}
+                                                        className={cn(
+                                                            "py-2.5 px-3 rounded-xl border text-xs font-bold transition-all text-left flex items-center justify-between gap-2",
+                                                            processingStatus === item.id
+                                                                ? item.color === 'emerald'
+                                                                    ? "bg-emerald-50 border-emerald-500 text-emerald-800 ring-2 ring-emerald-500/20"
+                                                                    : item.color === 'blue'
+                                                                    ? "bg-blue-50 border-blue-500 text-blue-800 ring-2 ring-blue-500/20"
+                                                                    : item.color === 'rose'
+                                                                    ? "bg-rose-50 border-rose-500 text-rose-800 ring-2 ring-rose-500/20"
+                                                                    : "bg-amber-50 border-amber-500 text-amber-800 ring-2 ring-amber-500/20"
+                                                                : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"
+                                                        )}
+                                                    >
+                                                        <span>{item.label}</span>
+                                                        {processingStatus === item.id && <CheckCircle2 size={14} className="shrink-0" />}
+                                                    </button>
+                                                ))}
+                                            </div>
                                         )}
-                                    </span>
-                                </label>
-                            </div>
+                                        <p className="text-[10px] text-slate-400 mt-2">
+                                            A part payment marks the memo <span className="font-bold text-violet-600">Partially Paid</span>; it becomes <span className="font-bold text-emerald-600">Processed</span> once the balance reaches zero.
+                                        </p>
+                                    </div>
 
-                            {/* ── Full width: status and notes ── */}
-                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mt-6 pt-6 border-t border-slate-100">
-                                <div>
-                                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">Processing Status</label>
-                                    {hasPayments || paying ? (
-                                        <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-                                            <p className="text-[11px] font-medium text-slate-500">Set automatically from the payments.</p>
-                                            {getStatusBadge(resultingStatus)}
-                                        </div>
-                                    ) : (
-                                        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-2">
-                                            {[
-                                                { id: 'Pending Processing', label: 'Pending', color: 'amber' },
-                                                { id: 'In Progress', label: 'In Progress', color: 'blue' },
-                                                { id: 'Processed', label: 'Processed', color: 'emerald' },
-                                                { id: 'Rejected', label: 'Rejected', color: 'rose' }
-                                            ].map(item => (
-                                                <button
-                                                    key={item.id}
-                                                    type="button"
-                                                    onClick={() => setProcessingStatus(item.id)}
-                                                    className={cn(
-                                                        "py-2.5 px-3 rounded-xl border text-xs font-bold transition-all text-left flex items-center justify-between gap-2",
-                                                        processingStatus === item.id
-                                                            ? item.color === 'emerald'
-                                                                ? "bg-emerald-50 border-emerald-500 text-emerald-800 ring-2 ring-emerald-500/20"
-                                                                : item.color === 'blue'
-                                                                ? "bg-blue-50 border-blue-500 text-blue-800 ring-2 ring-blue-500/20"
-                                                                : item.color === 'rose'
-                                                                ? "bg-rose-50 border-rose-500 text-rose-800 ring-2 ring-rose-500/20"
-                                                                : "bg-amber-50 border-amber-500 text-amber-800 ring-2 ring-amber-500/20"
-                                                            : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"
-                                                    )}
-                                                >
-                                                    <span>{item.label}</span>
-                                                    {processingStatus === item.id && <CheckCircle2 size={14} className="shrink-0" />}
-                                                </button>
-                                            ))}
-                                        </div>
-                                    )}
-                                    <p className="text-[10px] text-slate-400 mt-2">
-                                        A part payment marks the memo <span className="font-bold text-violet-600">Partially Paid</span>; it becomes <span className="font-bold text-emerald-600">Processed</span> once the balance reaches zero.
-                                    </p>
-                                </div>
-
-                                <div>
-                                    <label htmlFor="fp-notes" className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
-                                        Accountant Notes & Disbursement Remarks
+                                    {/* Imprest */}
+                                    <label className={cn(
+                                        'flex items-start gap-3 rounded-xl border px-3.5 py-3 transition-colors',
+                                        isImprest ? 'border-amber-300 bg-amber-50/70' : 'border-slate-200 bg-white hover:bg-slate-50',
+                                        activeModalMemo.imprest_expense_count > 0 ? 'cursor-not-allowed' : 'cursor-pointer'
+                                    )}>
+                                        <input
+                                            type="checkbox"
+                                            checked={isImprest}
+                                            disabled={activeModalMemo.imprest_expense_count > 0}
+                                            onChange={e => setIsImprest(e.target.checked)}
+                                            className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 accent-[#0b2a5b]"
+                                        />
+                                        <span className="min-w-0">
+                                            <span className="block text-xs font-bold text-slate-800 uppercase tracking-wider">Mark as imprest</span>
+                                            <span className="block text-[11px] font-medium text-slate-500 mt-0.5">
+                                                The money paid on this memo is an advance to {activeModalMemo.creator_name || 'the requester'}.
+                                                They will record each expense against it, and it appears in the Imprest report.
+                                            </span>
+                                            {activeModalMemo.imprest_expense_count > 0 && (
+                                                <span className="block text-[11px] font-bold text-amber-700 mt-1">
+                                                    {activeModalMemo.imprest_expense_count} expense(s) already recorded, so this cannot be unmarked.
+                                                </span>
+                                            )}
+                                        </span>
                                     </label>
-                                    <textarea
-                                        id="fp-notes"
-                                        value={processingNotes}
-                                        onChange={e => setProcessingNotes(e.target.value)}
-                                        rows={4}
-                                        placeholder="Processing remarks, payment schedule for the balance, or rejection reason..."
-                                        className="w-full p-3 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:border-blue-600 transition-all resize-none"
-                                    />
-                                </div>
+
+                                    {/* Notes */}
+                                    <div>
+                                        <label htmlFor="fp-notes" className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                                            Accountant notes &amp; disbursement remarks
+                                        </label>
+                                        <textarea
+                                            id="fp-notes"
+                                            value={processingNotes}
+                                            onChange={e => setProcessingNotes(e.target.value)}
+                                            rows={5}
+                                            placeholder="Processing remarks, payment schedule for the balance, or rejection reason..."
+                                            className="w-full p-3 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:border-blue-600 transition-all resize-none"
+                                        />
+                                    </div>
+                                </ModalSection>
                             </div>
                         </div>
 

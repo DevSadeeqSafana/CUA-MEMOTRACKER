@@ -82,7 +82,7 @@ export default function VendorPicker({ value, onChange, canManage = false, place
             if (active < options.length) { if (options[active]) choose(options[active]); }
             else if (showOther) chooseOther();
             else if (showCreate) { setOpen(false); setCreating(true); }
-        } else if (e.key === 'Escape') { setOpen(false); }
+        } else if (e.key === 'Escape' && open) { e.preventDefault(); setOpen(false); } // closes only the list, not the window it sits in
     };
 
     if (value) {

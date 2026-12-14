@@ -10,9 +10,13 @@ import toast from 'react-hot-toast';
 interface NewMemoClientProps {
     recipients: any[];
     canManageVendors?: boolean;
+    variant?: 'page' | 'modal';
+    onDirtyChange?: (dirty: boolean) => void;
+    /** Called after a successful send / save, before navigating to the memo */
+    onDone?: () => void;
 }
 
-export default function NewMemoClient({ recipients, canManageVendors = false }: NewMemoClientProps) {
+export default function NewMemoClient({ recipients, canManageVendors = false, variant = 'page', onDirtyChange, onDone }: NewMemoClientProps) {
     const [isLoading, setIsLoading] = useState(false);
     const router = useRouter();
 
@@ -64,25 +68,24 @@ export default function NewMemoClient({ recipients, canManageVendors = false }: 
             formData.append('cc_ids', JSON.stringify(data.cc_ids || []));
             formData.append('bcc_ids', JSON.stringify(data.bcc_ids || []));
 
-            // Budget Fields
-            formData.append('vendor_id', data.vendor?.id ? String(data.vendor.id) : '');
-            formData.append('is_budget_memo', data.is_budget_memo ? 'true' : 'false');
-            if (data.is_budget_memo) {
+            // Financial requisition: any items make this a budget memo. Each item may name a vendor.
+            const items: any[] = data.budget_items || [];
+            formData.append('is_budget_memo', items.length > 0 ? 'true' : 'false');
+            if (items.length > 0) {
                 formData.append('year_id', data.year_id || '');
                 formData.append('budget_category', data.budget_category || '');
                 formData.append('other_category', data.other_category || '');
-                
-                // Process budget items: append files separately and remove from JSON
-                const cleanedItems = data.budget_items?.map((item: any, index: number) => {
+
+                // Item files go separately; the JSON carries the vendor id, not the vendor object
+                const cleanedItems = items.map((item: any, index: number) => {
                     if (uploadedItems.has(index)) {
                         formData.append(`budget_item_upload_${index}`, JSON.stringify([uploadedItems.get(index)]));
                     } else if (item.file) {
                         formData.append(`budget_item_file_${index}`, item.file);
                     }
-                    const { file, ...rest } = item;
-                    return rest;
-                }) || [];
-                
+                    const { file, vendor, ...rest } = item;
+                    return { ...rest, vendor_id: vendor?.id ?? null };
+                });
                 formData.append('budget_items', JSON.stringify(cleanedItems));
             }
 
@@ -98,6 +101,7 @@ export default function NewMemoClient({ recipients, canManageVendors = false }: 
 
             if (result.success) {
                 toast.success(isDraft ? 'Draft saved successfully' : 'Memo sent');
+                onDone?.();
                 router.push(`/dashboard/memos/${result.memoUuid}`);
             } else {
                 toast.error(result.error || 'Something went wrong');
@@ -118,6 +122,8 @@ export default function NewMemoClient({ recipients, canManageVendors = false }: 
                 isLoading={isLoading}
                 recipients={recipients}
                 canManageVendors={canManageVendors}
+                variant={variant}
+                onDirtyChange={onDirtyChange}
             />
         </>
     );

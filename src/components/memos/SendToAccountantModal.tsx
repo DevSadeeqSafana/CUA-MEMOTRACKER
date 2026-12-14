@@ -72,7 +72,7 @@ export default function SendToAccountantModal({
 
     return createPortal(
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="send-acct-title">
-            <form onSubmit={submit} className="relative w-[90vw] md:w-[75vw] max-h-[92vh] overflow-y-auto bg-white rounded-2xl shadow-2xl p-5 md:p-8 space-y-5 animate-in zoom-in-95 duration-200">
+            <form onSubmit={submit} className="relative modal-panel max-h-[92vh] overflow-y-auto bg-white rounded-2xl shadow-2xl p-5 md:p-8 space-y-5 animate-in zoom-in-95 duration-200">
                 <button type="button" onClick={onClose} disabled={isLoading} aria-label="Close" className="absolute top-4 right-4 p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100">
                     <X size={18} />
                 </button>

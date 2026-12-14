@@ -19,7 +19,7 @@ export default function CreateUserFormWrapper() {
 
             {showCreateModal && (
                 <div className="fixed inset-0 bg-[#0b2a5b]/40 backdrop-blur-sm z-[100] flex items-center justify-center p-6 animate-in fade-in duration-300">
-                    <div className="bg-white w-full max-w-2xl rounded-2xl shadow-2xl border border-slate-200 overflow-hidden animate-in zoom-in-95 duration-300">
+                    <div className="bg-white modal-panel rounded-2xl shadow-2xl border border-slate-200 overflow-hidden animate-in zoom-in-95 duration-300">
                         <CreateUserForm onClose={() => setShowCreateModal(false)} />
                     </div>
                 </div>

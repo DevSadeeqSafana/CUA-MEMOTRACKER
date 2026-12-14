@@ -51,7 +51,7 @@ export default function ConfirmationModal({
     const modalContent = (
         <div className="fixed inset-0 z-[9999] flex items-center justify-center p-6 animate-in fade-in duration-300">
             <div className="fixed inset-0 bg-[#0b2a5b]/40 backdrop-blur-sm" onClick={onClose} />
-            <div className="relative bg-white w-full max-w-md rounded-2xl shadow-2xl p-8 border border-slate-200 animate-in zoom-in-95 duration-300">
+            <div className="relative bg-white modal-panel rounded-2xl shadow-2xl p-8 border border-slate-200 animate-in zoom-in-95 duration-300">
                 <button
                     onClick={onClose}
                     className="absolute top-6 right-6 text-slate-400 hover:text-slate-600 transition-colors"

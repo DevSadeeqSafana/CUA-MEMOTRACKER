@@ -33,7 +33,7 @@ export default function ReportModal({
     return createPortal(
         <div className="fixed inset-0 z-[9999] flex items-center justify-center p-3 sm:p-6 animate-in fade-in duration-200" role="dialog" aria-modal="true" aria-label={title}>
             <div className="fixed inset-0 bg-[#0b2a5b]/40 backdrop-blur-sm" onClick={onClose} />
-            <div className="relative bg-white w-full max-w-4xl max-h-[90vh] flex flex-col rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="relative bg-white modal-panel max-h-[90vh] flex flex-col rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
                 <div className="px-5 md:px-6 py-4 border-b border-slate-100 flex items-start justify-between gap-4">
                     <div className="min-w-0">
                         <h3 className="text-lg font-medium text-[#0b2a5b] font-display tracking-tight break-words">{title}</h3>

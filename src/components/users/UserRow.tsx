@@ -107,7 +107,7 @@ export default function UserRow({ user, managers }: UserRowProps) {
             <div className="fixed inset-0 bg-[#0b2a5b]/50 backdrop-blur-sm" onClick={closeModal} />
 
             {/* Modal */}
-            <div className="relative bg-white w-full max-w-lg rounded-[2rem] shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200 flex flex-col max-h-[85vh]">
+            <div className="relative bg-white modal-panel rounded-[2rem] shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200 flex flex-col max-h-[85vh]">
                 {/* Header */}
                 <div className="px-8 pt-8 pb-5 border-b border-slate-100 flex items-center justify-between shrink-0">
                     <div className="flex items-center gap-3">

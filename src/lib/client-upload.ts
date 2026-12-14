@@ -34,19 +34,32 @@ function uploadFailureMessage(fileName: string, status: number) {
     return `We couldn't upload "${fileName}". Please try again.`;
 }
 
-async function uploadOne(file: File, token: string): Promise<UploadedFile> {
+// In development, when the backend file server is not running, uploads go to a
+// local stand-in route instead (src/app/api/dev-upload/route.ts). Never in production.
+const DEV_UPLOAD_FALLBACK_URL = process.env.NODE_ENV !== 'production' ? '/api/dev-upload' : '';
+
+async function postFile(url: string, file: File, token: string): Promise<Response> {
     const body = new FormData();
     body.append('file', file);
+    return fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body });
+}
 
+async function uploadOne(file: File, token: string): Promise<UploadedFile> {
     let res: Response;
     try {
-        res = await fetch(UPLOAD_API_URL, {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${token}` },
-            body,
-        });
+        res = await postFile(UPLOAD_API_URL, file, token);
     } catch {
-        throw new UploadError(`We couldn't upload "${file.name}" because the file server could not be reached. Check your internet connection and try again.`);
+        // fetch() throws only when no response came back: the server is down or unreachable,
+        // or the browser blocked the request (CORS). HTTP errors are handled below.
+        if (!DEV_UPLOAD_FALLBACK_URL) {
+            throw new UploadError(`We couldn't upload "${file.name}" because the file server could not be reached. Check your internet connection and try again.`);
+        }
+        console.warn(`[dev] File server ${UPLOAD_API_URL} is unreachable; saving "${file.name}" locally via ${DEV_UPLOAD_FALLBACK_URL}.`);
+        try {
+            res = await postFile(DEV_UPLOAD_FALLBACK_URL, file, token);
+        } catch {
+            throw new UploadError(`We couldn't upload "${file.name}" because the file server could not be reached. Check your internet connection and try again.`);
+        }
     }
 
     let json: any = null;

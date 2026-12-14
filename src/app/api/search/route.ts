@@ -116,12 +116,12 @@ export async function GET(request: Request) {
             seesFinance
                 ? query(`
                     SELECT p.id, p.voucher_number, p.amount, p.paid_at, m.uuid, m.title,
-                           COALESCE(NULLIF(fp.payee_name, ''), v.vendor_name) AS payee
+                           COALESCE(NULLIF(p.payee_name, ''), v.vendor_name, NULLIF(fp.payee_name, '')) AS payee
                     FROM memo_finance_payments p
                     JOIN memo_finance_processing fp ON fp.id = p.processing_id
                     JOIN memos m ON m.id = fp.memo_id
-                    LEFT JOIN inventory_vendor v ON v.vendor_id = COALESCE(fp.vendor_id, m.vendor_id)
-                    WHERE p.voucher_number LIKE ? OR fp.payee_name LIKE ? OR v.vendor_name LIKE ?
+                    LEFT JOIN inventory_vendor v ON v.vendor_id = p.vendor_id
+                    WHERE p.voucher_number LIKE ? OR p.payee_name LIKE ? OR v.vendor_name LIKE ?
                     ORDER BY p.paid_at DESC
                     LIMIT 5
                 `, [like, like, like]) as Promise<Row[]>

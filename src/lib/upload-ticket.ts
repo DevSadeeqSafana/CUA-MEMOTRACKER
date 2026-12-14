@@ -14,3 +14,23 @@ export function createUploadTicket(userId: string | number): string {
     const signature = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
     return `${payload}.${signature}`;
 }
+
+/** Returns the user id of a valid, unexpired ticket, or null. */
+export function verifyUploadTicket(ticket: string): string | null {
+    const secret = process.env.MEMO_UPLOAD_SECRET;
+    if (!secret) return null;
+
+    const [payload, signature] = ticket.split('.');
+    if (!payload || !signature) return null;
+    const expected = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
+    const a = Buffer.from(signature);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+
+    try {
+        const { uid, exp } = JSON.parse(Buffer.from(payload, 'base64url').toString());
+        return typeof uid === 'string' && Number(exp) > Date.now() ? uid : null;
+    } catch {
+        return null;
+    }
+}

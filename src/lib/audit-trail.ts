@@ -16,6 +16,15 @@ export interface AuditEvent {
     timestamp: string | null;
     status: 'completed' | 'pending' | 'failed';
     user?: string | null;
+    // ── Structured detail for the audit trail modal (the PDF uses title/description) ──
+    /** What the person did, written to follow their name, e.g. "approved the memo (Level 1)" */
+    summary?: string;
+    /** Who the memo (or message) went to at this step */
+    to?: string[];
+    /** Extra facts, e.g. a voucher number or the amounts approved */
+    detail?: string;
+    /** What was said: a comment, message or note (rich text HTML or plain text) */
+    remark?: string | null;
 }
 
 // DB rows are untyped mysql2 results
@@ -26,7 +35,7 @@ export interface AuditTrailInput {
     memo: Row;           // creator_name, created_at, updated_at, status
     approvals: Row[];    // id, step_order, status, comments, processed_at, approver_id, approver_name
     recipients: Row[];   // recipient_id, recipient_name, acknowledged_at, decision
-    consultations: Row[]; // id, type, from_name, to_name, created_at
+    consultations: Row[]; // id, type, message, from_name, to_name, created_at
     financeRecord?: Row | null; // memo_finance_processing row + accountant_name
     /** audit_logs rows with action, timestamp, new_value, action_by_name */
     logs: Row[];
@@ -45,6 +54,11 @@ const iso = (v: unknown): string | null => {
 };
 
 const list = (names: unknown) => (Array.isArray(names) ? names.filter(Boolean).join(', ') : '');
+const names = (value: unknown): string[] => Array.isArray(value)
+    ? value.filter(Boolean).map(String)
+    : String(value || '').split(',').map(n => n.trim()).filter(Boolean);
+const ngn = (v: unknown) => `₦${Number(v).toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v : null);
 
 export function buildAuditEvents({ memo, approvals, recipients, consultations, financeRecord = null, logs }: AuditTrailInput): AuditEvent[] {
     const events: AuditEvent[] = [];
@@ -58,6 +72,11 @@ export function buildAuditEvents({ memo, approvals, recipients, consultations, f
         timestamp: iso(memo.created_at),
         status: 'completed',
         user: memo.creator_name,
+        summary: 'created and submitted the memo',
+        to: (() => {
+            const first = Math.min(...approvals.map(a => Number(a.step_order)));
+            return approvals.filter(a => Number(a.step_order) === first).map(a => a.approver_name);
+        })(),
     });
 
     for (const log of byAction('ADJUST_ROUTING')) {
@@ -78,6 +97,9 @@ export function buildAuditEvents({ memo, approvals, recipients, consultations, f
             timestamp: iso(log.timestamp),
             status: 'completed',
             user: log.action_by_name,
+            summary: 'adjusted the routing',
+            to: [...names(d.newRecipients || d.addedRecipients), ...names(d.addedApprovers)],
+            detail: parts.length ? parts.map(p => p.replace(`${actor} `, '')).map(p => p[0].toUpperCase() + p.slice(1)).join(' ') : undefined,
         });
     }
 
@@ -93,6 +115,8 @@ export function buildAuditEvents({ memo, approvals, recipients, consultations, f
             timestamp: pending ? null : iso(a.processed_at),
             status: a.status === 'Approved' ? 'completed' : a.status === 'Rejected' ? 'failed' : 'pending',
             user: a.approver_name,
+            summary: pending ? `has the memo for review (Level ${a.step_order})` : `${String(a.status).toLowerCase()} the memo (Level ${a.step_order})`,
+            remark: pending ? null : text(a.comments),
         });
     }
 
@@ -108,6 +132,9 @@ export function buildAuditEvents({ memo, approvals, recipients, consultations, f
             timestamp: iso(c.created_at),
             status: 'completed',
             user: c.from_name,
+            summary: forward ? 'forwarded the memo for input' : 'responded to the request for input',
+            to: [c.to_name],
+            remark: text(c.message),
         });
     }
 
@@ -127,6 +154,10 @@ export function buildAuditEvents({ memo, approvals, recipients, consultations, f
             timestamp: iso(log.timestamp),
             status: 'completed',
             user: log.action_by_name,
+            // The reply's text stays private to its participants (shown in the Replies thread)
+            summary: forward ? 'forwarded a reply' : 'sent a reply',
+            to: names(d.to),
+            detail: [cc && `Copied: ${cc}`, bcc && `${bcc} hidden (Bcc) recipient${bcc === 1 ? '' : 's'}`].filter(Boolean).join(' · ') || undefined,
         });
     }
 
@@ -138,6 +169,8 @@ export function buildAuditEvents({ memo, approvals, recipients, consultations, f
             description: 'Memo was cleared and sent to all recipients.',
             timestamp: iso(memo.updated_at),
             status: 'completed',
+            summary: 'Memo cleared and distributed to all recipients',
+            to: recipients.map(r => r.recipient_name).filter(n => !approvals.some(a => a.approver_name === n)),
         });
     }
 
@@ -155,6 +188,7 @@ export function buildAuditEvents({ memo, approvals, recipients, consultations, f
             timestamp: iso(r.acknowledged_at),
             status: decision === 'Rejected' ? 'failed' : 'completed',
             user: r.recipient_name,
+            summary: `${String(decision).toLowerCase()} the memo`,
         });
     }
 
@@ -170,6 +204,17 @@ export function buildAuditEvents({ memo, approvals, recipients, consultations, f
             timestamp: iso(financeRecord.created_at),
             status: 'completed',
             user: sender?.action_by_name,
+            summary: sender ? 'sent the memo to the Accountant for payment' : 'Memo placed in the Accountant\'s finance queue',
+            to: [financeRecord.accountant_name],
+            ...(() => {
+                const d = parseLogValue(sender?.new_value);
+                return {
+                    detail: d.approvedAmount != null
+                        ? `Approved ${ngn(d.approvedAmount)}${d.requestedAmount != null ? ` of ${ngn(d.requestedAmount)} requested` : ''}`
+                        : undefined,
+                    remark: text(d.remark) ?? text(d.comments),
+                };
+            })(),
         });
     }
 
@@ -184,6 +229,9 @@ export function buildAuditEvents({ memo, approvals, recipients, consultations, f
             timestamp: iso(log.timestamp),
             status: d.status === 'Rejected' ? 'failed' : 'completed',
             user: log.action_by_name,
+            summary: `marked the payment processing as ${String(d.status || 'updated').toLowerCase()}`,
+            detail: d.voucherNumber ? `Payment voucher ${d.voucherNumber}` : undefined,
+            remark: text(d.notes),
         });
     }
 
@@ -201,6 +249,8 @@ export function buildAuditEvents({ memo, approvals, recipients, consultations, f
             timestamp: iso(log.timestamp),
             status: 'completed',
             user: log.action_by_name,
+            summary: 'revised the memo after input was requested',
+            detail: changes ? changes[0].toUpperCase() + changes.slice(1) : undefined,
         });
     }
 
@@ -216,6 +266,9 @@ export function buildAuditEvents({ memo, approvals, recipients, consultations, f
             timestamp: iso(log.timestamp),
             status: 'completed',
             user: log.action_by_name,
+            summary: `attached ${count} document${count === 1 ? '' : 's'}`,
+            detail: names ? `${names}${d.memoStatus ? ` · while the memo was ${String(d.memoStatus).toLowerCase()}` : ''}` : undefined,
+            remark: text(d.reason),
         });
     }
 
@@ -228,6 +281,7 @@ export function buildAuditEvents({ memo, approvals, recipients, consultations, f
             timestamp: iso(log.timestamp),
             status: 'completed',
             user: log.action_by_name,
+            summary: 'downloaded a PDF copy',
         });
     }
 

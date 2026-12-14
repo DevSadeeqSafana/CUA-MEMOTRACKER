@@ -107,7 +107,7 @@ export default function DocumentPreviewModal({ fileUrl, fileName, fileType, file
                     />
                     
                     {/* Modal Content */}
-                    <div className="relative w-full max-w-6xl h-full bg-white rounded-3xl shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95 duration-200">
+                    <div className="relative modal-panel h-full bg-white rounded-3xl shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95 duration-200">
                         {/* Header */}
                         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-white z-10">
                             <div className="flex items-center gap-3 overflow-hidden">

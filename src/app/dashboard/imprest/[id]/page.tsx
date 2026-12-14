@@ -38,7 +38,7 @@ export default async function ImprestDetailPage({ params }: { params: Promise<{ 
     const expenses = [...imprest.expenses].sort((a, b) => b.recordedAt.localeCompare(a.recordedAt));
 
     return (
-        <div className="max-w-6xl mx-auto space-y-6 animate-in fade-in duration-500 font-sans">
+        <div className="space-y-6 animate-in fade-in duration-500 font-sans">
             <BackButton fallback={isManager ? '/dashboard/imprest/manager' : '/dashboard/imprest'} />
 
             <div className="bg-white p-5 md:p-6 border border-slate-200 shadow-sm rounded-xl flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -63,51 +63,74 @@ export default async function ImprestDetailPage({ params }: { params: Promise<{ 
 
             <ImprestTiles given={imprest.given} spent={imprest.spent} pending={imprest.pending} balance={imprest.balance} />
 
-            <section className="bg-white border border-slate-200 rounded-2xl shadow-sm p-5 space-y-3">
-                <h2 className="text-[10px] font-black uppercase tracking-widest text-slate-400">Money released</h2>
-                {imprest.releases.length === 0 ? (
-                    <p className="rounded-xl border border-dashed border-slate-200 px-4 py-3 text-[11px] font-medium text-slate-500">
-                        The Accountant has not released any money on this imprest yet. Spending can be recorded once it is paid.
-                    </p>
-                ) : (
-                    <div className="rounded-xl border border-slate-200 divide-y divide-slate-100">
-                        {imprest.releases.map(r => (
-                            <div key={r.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-2.5">
-                                <div>
-                                    <p className="text-sm font-black text-slate-800">{formatNGN(r.amount)}</p>
-                                    <p className="text-[11px] text-slate-400 font-medium">Given on {formatDate(r.date)}</p>
-                                </div>
-                                <span className="font-mono text-[11px] font-bold text-slate-700 bg-slate-100 border border-slate-200 rounded-md px-2 py-0.5">{r.voucher}</span>
+            {/* Main work on the left, reference panel on the right (stacked on smaller screens) */}
+            <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_21rem] gap-6 items-start">
+                <div className="min-w-0 space-y-6">
+                    {isManager && released && (
+                        <section className="bg-white border border-slate-200 rounded-2xl shadow-sm p-5 space-y-3">
+                            <div>
+                                <h2 className="text-sm font-black text-[#0b2a5b]">Record what you spent</h2>
+                                <p className="text-[11px] text-slate-500 font-medium">Describe the purchase and attach the proof of payment, pictures of the items and any other evidence. The Accountant reviews each entry.</p>
                             </div>
-                        ))}
-                    </div>
-                )}
-            </section>
+                            <ImprestExpenseForm imprestId={imprest.id} available={imprest.balance} />
+                        </section>
+                    )}
 
-            {isManager && released && (
-                <section className="bg-white border border-slate-200 rounded-2xl shadow-sm p-5 space-y-3">
-                    <div>
-                        <h2 className="text-sm font-black text-[#0b2a5b]">Record what you spent</h2>
-                        <p className="text-[11px] text-slate-500 font-medium">Describe the purchase and attach the proof of payment, pictures of the items and any other evidence. The Accountant reviews each entry.</p>
-                    </div>
-                    <ImprestExpenseForm imprestId={imprest.id} available={imprest.balance} />
-                </section>
-            )}
+                    <section className="bg-white border border-slate-200 rounded-2xl shadow-sm p-5 space-y-3">
+                        <h2 className="text-[10px] font-black uppercase tracking-widest text-slate-400">
+                            Spending recorded ({imprest.expenses.length})
+                            {imprest.pendingCount > 0 && <span className="ml-2 text-amber-600">{imprest.pendingCount} awaiting review</span>}
+                            {imprest.rejectedCount > 0 && <span className="ml-2 text-rose-600">{imprest.rejectedCount} rejected</span>}
+                        </h2>
+                        <ImprestExpenseList
+                            imprestId={imprest.id}
+                            expenses={expenses}
+                            balance={imprest.balance}
+                            isManager={isManager}
+                            canReview={canReview}
+                        />
+                    </section>
+                </div>
 
-            <section className="bg-white border border-slate-200 rounded-2xl shadow-sm p-5 space-y-3">
-                <h2 className="text-[10px] font-black uppercase tracking-widest text-slate-400">
-                    Spending recorded ({imprest.expenses.length})
-                    {imprest.pendingCount > 0 && <span className="ml-2 text-amber-600">{imprest.pendingCount} awaiting review</span>}
-                    {imprest.rejectedCount > 0 && <span className="ml-2 text-rose-600">{imprest.rejectedCount} rejected</span>}
-                </h2>
-                <ImprestExpenseList
-                    imprestId={imprest.id}
-                    expenses={expenses}
-                    balance={imprest.balance}
-                    isManager={isManager}
-                    canReview={canReview}
-                />
-            </section>
+                {/* Side panel: shown first on small screens, pinned beside the work on wide ones */}
+                <aside className="order-first xl:order-none space-y-6 xl:sticky xl:top-24">
+                    <section className="bg-white border border-slate-200 rounded-2xl shadow-sm p-5 space-y-3">
+                        <h2 className="text-[10px] font-black uppercase tracking-widest text-slate-400">Money released</h2>
+                        {imprest.releases.length === 0 ? (
+                            <p className="rounded-xl border border-dashed border-slate-200 px-4 py-3 text-[11px] font-medium text-slate-500">
+                                The Accountant has not released any money on this imprest yet. Spending can be recorded once it is paid.
+                            </p>
+                        ) : (
+                            <div className="rounded-xl border border-slate-200 divide-y divide-slate-100">
+                                {imprest.releases.map(r => (
+                                    <div key={r.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-2.5">
+                                        <div>
+                                            <p className="text-sm font-black text-slate-800">{formatNGN(r.amount)}</p>
+                                            <p className="text-[11px] text-slate-400 font-medium">Given on {formatDate(r.date)}</p>
+                                        </div>
+                                        <span className="font-mono text-[11px] font-bold text-slate-700 bg-slate-100 border border-slate-200 rounded-md px-2 py-0.5">{r.voucher}</span>
+                                    </div>
+                                ))}
+                                {imprest.releases.length > 1 && (
+                                    <div className="flex items-center justify-between px-4 py-2.5 bg-slate-50 rounded-b-xl">
+                                        <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">Total given</span>
+                                        <span className="text-sm font-black text-emerald-700">{formatNGN(imprest.given)}</span>
+                                    </div>
+                                )}
+                            </div>
+                        )}
+                    </section>
+
+                    <section className="hidden xl:block bg-white border border-slate-200 rounded-2xl shadow-sm p-5 space-y-3">
+                        <h2 className="text-[10px] font-black uppercase tracking-widest text-slate-400">How it works</h2>
+                        <ol className="space-y-2.5 text-[11px] font-medium text-slate-600">
+                            <li className="flex gap-2.5"><span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#0b2a5b] text-[10px] font-black text-white">1</span>Record each purchase with its proof of payment.</li>
+                            <li className="flex gap-2.5"><span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#0b2a5b] text-[10px] font-black text-white">2</span>The Accountant approves it, or rejects it with a reason you can correct.</li>
+                            <li className="flex gap-2.5"><span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#0b2a5b] text-[10px] font-black text-white">3</span>Spending comes off the balance in hand as soon as it is recorded; a rejected entry gives its amount back until it is corrected.</li>
+                        </ol>
+                    </section>
+                </aside>
+            </div>
         </div>
     );
 }

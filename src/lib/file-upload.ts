@@ -43,12 +43,18 @@ export async function storeUploadedFile(file: File, prefix: string): Promise<str
     }
 
     // Fallback to local
-    if (!filePath) {
-        const buffer = Buffer.from(await file.arrayBuffer());
-        const fileName = `${prefix}-${Date.now()}-${file.name.replace(/\s+/g, '_')}`;
-        filePath = `/uploads/${fileName}`;
-        await writeFile(path.join(uploadDir, fileName), buffer);
-    }
+    if (!filePath) filePath = await storeFileLocally(file, prefix);
 
     return filePath;
+}
+
+/** Saves a file under public/uploads on this server and returns its /uploads/… URL. */
+export async function storeFileLocally(file: File, prefix: string): Promise<string> {
+    const uploadDir = path.join(process.cwd(), 'public', 'uploads');
+    try { await mkdir(uploadDir, { recursive: true }); } catch { /* exists or read-only */ }
+    // Keep only safe characters so a crafted name cannot leave the uploads folder
+    const safeName = path.basename(file.name).replace(/[^\w.\-]+/g, '_') || 'file';
+    const fileName = `${prefix}-${Date.now()}-${safeName}`;
+    await writeFile(path.join(uploadDir, fileName), Buffer.from(await file.arrayBuffer()));
+    return `/uploads/${fileName}`;
 }

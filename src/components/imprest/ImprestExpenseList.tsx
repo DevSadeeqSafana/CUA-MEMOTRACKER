@@ -33,7 +33,7 @@ function RejectDialog({ onCancel, onConfirm, busy }: { onCancel: () => void; onC
     const [reason, setReason] = useState('');
     return createPortal(
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="reject-title">
-            <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl p-5 space-y-3">
+            <div className="modal-panel bg-white rounded-2xl shadow-2xl p-5 space-y-3">
                 <h2 id="reject-title" className="text-sm font-black text-[#0b2a5b]">Reject this expense?</h2>
                 <p className="text-xs text-slate-500">The Imprest Manager will see your reason and can correct the entry and send it back for review.</p>
                 <textarea
@@ -180,6 +180,12 @@ export default function ImprestExpenseList({
 
                         {(canChange || canReview) && (
                             <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-end gap-2">
+                                {/* Separation of duties: the server also refuses a review of one's own spending */}
+                                {canReview && isManager && e.status === 'Pending' && (
+                                    <p className="mr-auto text-[11px] font-semibold text-amber-700">
+                                        You manage this imprest, so another Finance officer must approve or reject this entry.
+                                    </p>
+                                )}
                                 {canChange && (
                                     <button type="button" onClick={() => setEditingId(e.id)} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-black uppercase tracking-widest">
                                         <Pencil size={12} /> {e.status === 'Rejected' ? 'Correct & resubmit' : 'Edit'}

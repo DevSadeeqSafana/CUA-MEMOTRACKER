@@ -17,6 +17,7 @@ import { cn, formatDate } from '@/lib/utils';
 import { isCommentEmpty } from '@/lib/rich-text';
 import CommentEditor from '@/components/memos/CommentEditor';
 import CommentContent from '@/components/memos/CommentContent';
+import SendToAccountantButton from '@/components/memos/SendToAccountantButton';
 import {
     forwardMemoConsultation,
     respondToConsultation,
@@ -46,7 +47,12 @@ interface Props {
     canForward: boolean;
     /** When true, render only the Forward button (for embedding next to Approve/Reject) */
     buttonOnly?: boolean;
+    /** Set when the viewer (an approver-group member) may send the memo to the Accountant
+     *  from a forward addressed to them; null/undefined hides the button */
+    sendToAccountant?: SendToAccountantOption | null;
 }
+
+interface SendToAccountantOption { memoTitle: string; requestedAmount: number }
 
 /** Build a tree from the flat list */
 function buildTree(nodes: ConsultationNode[]): (ConsultationNode & { children: any[] })[] {
@@ -133,7 +139,7 @@ function ConsultationModal({
     return (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4" onClick={onClose}>
             <div
-                className="bg-white rounded-2xl shadow-2xl w-full max-w-lg p-6 space-y-5"
+                className="bg-white rounded-2xl shadow-2xl modal-panel p-6 space-y-5"
                 onClick={e => e.stopPropagation()}
             >
                 <div className="flex items-center justify-between">
@@ -220,13 +226,15 @@ function ThreadNode({
     memoId,
     currentUserId,
     depth = 0,
-    onRefresh
+    onRefresh,
+    sendToAccountant,
 }: {
     node: ConsultationNode & { children: any[] };
     memoId: number;
     currentUserId: number;
     depth?: number;
     onRefresh: () => void;
+    sendToAccountant?: SendToAccountantOption | null;
 }) {
     const [showReply, setShowReply] = useState(false);
     const [showForward, setShowForward] = useState(false);
@@ -289,6 +297,14 @@ function ThreadNode({
                         >
                             <Forward size={10} /> Forward
                         </button>
+                        {isForward && sendToAccountant && (
+                            <SendToAccountantButton
+                                memoId={memoId}
+                                memoTitle={sendToAccountant.memoTitle}
+                                requestedAmount={sendToAccountant.requestedAmount}
+                                variant="compact"
+                            />
+                        )}
                     </div>
                 )}
             </div>
@@ -331,6 +347,7 @@ function ThreadNode({
                             currentUserId={currentUserId}
                             depth={depth + 1}
                             onRefresh={onRefresh}
+                            sendToAccountant={sendToAccountant}
                         />
                     ))}
                 </div>
@@ -346,7 +363,8 @@ export default function ConsultationThread({
     currentUserName,
     consultations,
     canForward,
-    buttonOnly = false
+    buttonOnly = false,
+    sendToAccountant = null,
 }: Props) {
     const [threads, setThreads] = useState(buildTree(consultations));
     const [showNewForward, setShowNewForward] = useState(false);
@@ -423,6 +441,7 @@ export default function ConsultationThread({
                             currentUserId={currentUserId}
                             depth={0}
                             onRefresh={refresh}
+                            sendToAccountant={sendToAccountant}
                         />
                     ))}
                 </div>

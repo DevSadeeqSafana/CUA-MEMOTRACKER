@@ -2,14 +2,13 @@
 
 import { useState } from 'react';
 import MemoForm from '@/components/memos/MemoForm';
-import { updateRejectedMemo } from '@/lib/actions';
+import { updateRejectedMemo, updateDraftMemo } from '@/lib/actions';
 import { appendGeneralAttachments, UploadError } from '@/lib/client-upload';
 import { useRouter } from 'next/navigation';
 import toast from 'react-hot-toast';
 import { AlertTriangle, ArrowLeft, Clock, User } from 'lucide-react';
 import Link from 'next/link';
 import CommentContent from '@/components/memos/CommentContent';
-import { cn } from '@/lib/utils';
 
 interface RejectionRecord {
     id: number;
@@ -19,7 +18,6 @@ interface RejectionRecord {
 }
 
 interface EditMemoClientProps {
-    memo: any;
     memoId: number;
     memoUuid: string;
     rejections: RejectionRecord[];
@@ -27,10 +25,13 @@ interface EditMemoClientProps {
     initialData: any;
     attachments: { id: number; file_name: string; file_size?: number }[];
     canManageVendors?: boolean;
+    /** 'modal': only the form, for the Compose window */
+    variant?: 'page' | 'modal';
+    onDirtyChange?: (dirty: boolean) => void;
+    onDone?: () => void;
 }
 
 export default function EditMemoClient({
-    memo,
     memoId,
     memoUuid,
     rejections,
@@ -38,7 +39,12 @@ export default function EditMemoClient({
     initialData,
     attachments,
     canManageVendors = false,
+    variant = 'page',
+    onDirtyChange,
+    onDone,
 }: EditMemoClientProps) {
+    // Sent back after a rejection: "resubmit". Otherwise a plain draft: "send".
+    const wasRejected = rejections.length > 0;
     const [isLoading, setIsLoading] = useState(false);
     const router = useRouter();
 
@@ -57,17 +63,18 @@ export default function EditMemoClient({
             formData.append('recipient_ids',   JSON.stringify(data.recipient_ids));
             formData.append('cc_ids',          JSON.stringify(data.cc_ids  || []));
             formData.append('bcc_ids',         JSON.stringify(data.bcc_ids || []));
-            formData.append('vendor_id', data.vendor?.id ? String(data.vendor.id) : '');
-            formData.append('is_budget_memo',  data.is_budget_memo ? 'true' : 'false');
-
-            if (data.is_budget_memo) {
+            const items: any[] = data.budget_items || [];
+            formData.append('is_budget_memo', items.length > 0 ? 'true' : 'false');
+            if (items.length > 0) {
                 formData.append('year_id',         data.year_id         || '');
                 formData.append('budget_category', data.budget_category || '');
                 formData.append('other_category',  data.other_category  || '');
-                const cleanedItems = data.budget_items?.map((item: any) => {
-                    const { file, ...rest } = item;
-                    return rest;
-                }) || [];
+                // New item files are uploaded below; saved ones stay as attachment_path
+                const cleanedItems = items.map((item: any, index: number) => {
+                    const { file, vendor, ...rest } = item;
+                    if (file instanceof File) formData.append(`budget_item_file_${index}`, file);
+                    return { ...rest, vendor_id: vendor?.id ?? null };
+                });
                 formData.append('budget_items', JSON.stringify(cleanedItems));
             }
 
@@ -83,14 +90,17 @@ export default function EditMemoClient({
                 return;
             }
 
-            const result = await updateRejectedMemo(memoId, formData, !isDraft);
+            const result = wasRejected
+                ? await updateRejectedMemo(memoId, formData, !isDraft)
+                : await updateDraftMemo(memoId, formData, !isDraft);
 
             if (result.success) {
                 toast.success(
                     isDraft
                         ? 'Changes saved as draft.'
-                        : 'Memo resubmitted for review!'
+                        : wasRejected ? 'Memo resubmitted for review!' : 'Memo sent'
                 );
+                onDone?.();
                 router.push(`/dashboard/memos/${result.memoUuid}`);
             } else {
                 toast.error(result.error || 'Something went wrong.');
@@ -102,6 +112,39 @@ export default function EditMemoClient({
             setIsLoading(false);
         }
     };
+
+    const form = (
+        <MemoForm
+            initialData={initialData}
+            onSubmit={handleFormSubmit}
+            isLoading={isLoading}
+            recipients={recipients}
+            existingAttachments={attachments}
+            canManageVendors={canManageVendors}
+            variant={variant}
+            onDirtyChange={onDirtyChange}
+        />
+    );
+    if (variant === 'modal') {
+        if (!wasRejected) return form;
+        // Sent back: keep the reasons in view above the form
+        return (
+            <div className="h-full flex flex-col min-h-0">
+                <div className="shrink-0 max-h-36 overflow-y-auto px-5 sm:px-6 py-3 bg-red-50 border-b border-red-100">
+                    <p className="text-[10px] font-black text-red-600 uppercase tracking-[0.18em] flex items-center gap-1.5">
+                        <AlertTriangle size={12} /> Rejected: revise and resubmit
+                    </p>
+                    {rejections.map(r => (
+                        <div key={r.id} className="mt-1.5 text-xs text-red-800">
+                            <span className="font-bold">{r.rejector_name}: </span>
+                            <CommentContent value={r.comments} className="inline" />
+                        </div>
+                    ))}
+                </div>
+                <div className="flex-1 min-h-0">{form}</div>
+            </div>
+        );
+    }
 
     return (
         <div className="space-y-6">
@@ -115,6 +158,7 @@ export default function EditMemoClient({
             </Link>
 
             {/* Rejection reason banner */}
+            {wasRejected && (
             <div className="bg-red-50 border border-red-200 rounded-2xl overflow-hidden shadow-sm">
                 <div className="px-6 py-4 border-b border-red-100 flex items-center gap-3">
                     <div className="w-8 h-8 rounded-xl bg-red-100 text-red-600 flex items-center justify-center shrink-0">
@@ -157,25 +201,19 @@ export default function EditMemoClient({
                 </div>
             </div>
 
+            )}
+
             {/* Page heading */}
             <div className="px-1">
                 <h1 className="text-xl font-medium text-[#0b2a5b] font-display tracking-tight">
-                    Edit & Resubmit Memo
+                    {wasRejected ? 'Edit & Resubmit Memo' : 'Edit Draft'}
                 </h1>
                 <p className="text-[11px] text-slate-400 font-medium mt-1">
                     Make corrections based on the feedback above, then resubmit for review.
                 </p>
             </div>
 
-            {/* Reuse the exact same MemoForm with initialData */}
-            <MemoForm
-                initialData={initialData}
-                onSubmit={handleFormSubmit}
-                isLoading={isLoading}
-                recipients={recipients}
-                existingAttachments={attachments}
-                canManageVendors={canManageVendors}
-            />
+            {form}
         </div>
     );
 }

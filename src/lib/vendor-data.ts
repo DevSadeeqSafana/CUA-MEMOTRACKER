@@ -92,6 +92,29 @@ export async function getVendorOption(id: number): Promise<VendorOption | null> 
     return rows[0] ? toVendorOption(rows[0]) : null;
 }
 
+/** Several vendors at once, keyed by id (deactivated ones included). */
+export async function getVendorOptions(ids: (number | null | undefined)[]): Promise<Map<number, VendorOption>> {
+    const unique = Array.from(new Set(ids.map(Number).filter(id => Number.isInteger(id) && id > 0)));
+    if (unique.length === 0) return new Map();
+    const rows = await query(
+        `SELECT ${OPTION_COLUMNS} FROM inventory_vendor v WHERE v.vendor_id IN (${unique.map(() => '?').join(',')})`,
+        unique
+    ) as Row[];
+    return new Map(rows.map(r => [Number(r.vendor_id), toVendorOption(r)]));
+}
+
+/**
+ * SQL condition: memo `m` involves vendor `v` — on one of its requisition items, on a payment
+ * voucher, as the Accountant's payee, or (older memos) as the memo's own vendor.
+ */
+export function memoInvolvesVendorSql(m: string, v: string): string {
+    return `(${m}.vendor_id = ${v}
+        OR EXISTS (SELECT 1 FROM memo_budget_items bix WHERE bix.memo_id = ${m}.id AND bix.vendor_id = ${v})
+        OR EXISTS (SELECT 1 FROM memo_finance_processing fpx WHERE fpx.memo_id = ${m}.id AND fpx.vendor_id = ${v})
+        OR EXISTS (SELECT 1 FROM memo_finance_processing fpy JOIN memo_finance_payments pay ON pay.processing_id = fpy.id
+                    WHERE fpy.memo_id = ${m}.id AND pay.vendor_id = ${v}))`;
+}
+
 export async function listVendorRecords(opts: { search?: string; status?: 'active' | 'inactive' | 'all'; id?: number } = {}): Promise<VendorRecord[]> {
     const q = (opts.search || '').trim().slice(0, 100);
     const like = `%${q.replace(/[\\%_]/g, m => `\\${m}`)}%`;
@@ -100,9 +123,8 @@ export async function listVendorRecords(opts: { search?: string; status?: 'activ
         SELECT ${OPTION_COLUMNS}, v.description, v.submitted_date, v.updated_date,
                ${staffName('v', 'submitted_by')} AS created_by_name,
                ${staffName('v', 'updated_by')} AS updated_by_name,
-               (SELECT COUNT(DISTINCT m.id) FROM memos m
-                  LEFT JOIN memo_finance_processing fp ON fp.memo_id = m.id
-                 WHERE m.vendor_id = v.vendor_id OR fp.vendor_id = v.vendor_id) AS memo_count
+               (SELECT COUNT(*) FROM memos m
+                 WHERE ${memoInvolvesVendorSql('m', 'v.vendor_id')}) AS memo_count
         FROM inventory_vendor v
         WHERE (? = 'all' OR (? = 'active' AND v.is_active = 1) OR (? = 'inactive' AND v.is_active = 0))
           AND (? = '' OR v.vendor_name LIKE ? OR v.email_address LIKE ? OR v.phone_number LIKE ? OR v.description LIKE ?)

@@ -6,8 +6,11 @@ import UserMenu from '@/components/layout/UserMenu';
 
 export default async function DashboardLayout({
     children,
+    modal,
 }: {
     children: React.ReactNode;
+    /** Compose window (intercepted /dashboard/memos/new), shown over the current page */
+    modal: React.ReactNode;
 }) {
     const session = await auth();
     const userRoles = (session?.user as any)?.role || [];
@@ -45,13 +48,14 @@ export default async function DashboardLayout({
                     </div>
                 </header>
 
-                {/* Page Content */}
-                <div className="flex-grow p-4 md:p-8 lg:p-10 scroll-smooth">
-                    <div className="max-w-[1400px] mx-auto pb-10">
+                {/* Page Content: same box and side padding as the top bar, so the edges line up */}
+                <div className="flex-grow py-4 md:py-8 lg:py-10 scroll-smooth">
+                    <div className="max-w-[1400px] mx-auto px-4 md:px-8 lg:px-10 pb-10">
                         {children}
                     </div>
                 </div>
             </main>
+            {modal}
         </div>
     );
 }
