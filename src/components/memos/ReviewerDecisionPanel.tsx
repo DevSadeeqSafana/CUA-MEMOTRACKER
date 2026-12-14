@@ -13,7 +13,7 @@ import {
 import { approveMemo, rejectMemo } from '@/lib/actions';
 import { cn } from '@/lib/utils';
 import PromptModal from '@/components/ui/PromptModal';
-import SendToAccountantModal, { remarkToCommentHtml, type SendToAccountantValues } from '@/components/memos/SendToAccountantModal';
+import SendToAccountantModal, { type SendToAccountantValues } from '@/components/memos/SendToAccountantModal';
 import CommentEditor from '@/components/memos/CommentEditor';
 import { isCommentEmpty } from '@/lib/rich-text';
 import toast from 'react-hot-toast';
@@ -251,7 +251,7 @@ export default function ReviewerDecisionPanel({
             <SendToAccountantModal
                 isOpen={approveMode === 'send'}
                 onClose={() => setApproveMode(null)}
-                onConfirm={(values) => handleApprove(remarkToCommentHtml(values.remark), true, values)}
+                onConfirm={(values) => handleApprove(values.remark, true, values)}
                 memoTitle={memoTitle}
                 requestedAmount={requestedAmount}
                 title="Approve & Send to Accountant"

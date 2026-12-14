@@ -5,7 +5,7 @@ import pool, { query } from './db';
 import { UserFacingError, friendlyError, NOT_AUTHORIZED_MESSAGE } from './errors';
 import { sendMemoNotificationEmail } from './mailer';
 import { generateReferenceNumber } from './memo-utils';
-import { sanitizeCommentHtml, isCommentEmpty } from './rich-text';
+import { sanitizeCommentHtml, isCommentEmpty, commentToPlainText } from './rich-text';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { storeUploadedFile } from './file-upload';
@@ -166,8 +166,11 @@ async function prepareAccountantSend(memoId: number, input?: AccountantSendInput
         return { error: 'Enter how much of the requested amount you approve.' };
     }
 
-    const remark = String(input?.remark ?? '').replace(/\r\n/g, '\n').trim();
-    if (remark.length > 1000) return { error: 'The remark must be 1,000 characters or fewer.' };
+    // Rich text from the editor: keep only the safe formatting
+    const rawRemark = String(input?.remark ?? '');
+    const remark = isCommentEmpty(rawRemark) ? '' : sanitizeCommentHtml(rawRemark);
+    if (commentToPlainText(remark).length > 1000) return { error: 'The remark must be 1,000 characters or fewer.' };
+    if (remark.length > 20000) return { error: 'The remark has too much formatting. Please shorten it.' };
 
     return { requestedK: hasRequest ? requestedK : null, approvedK, remark: remark || null };
 }
@@ -228,7 +231,7 @@ async function sendMemoToAccountant(memoId: number, senderId: number | string, d
                 ? `Approved ${nairaText(details.approvedK)} of the ${nairaText(details.requestedK)} requested.`
                 : `Approved amount: ${nairaText(details.approvedK)}.`)
             : '',
-        details?.remark ? `Remark: ${details.remark}` : '',
+        details?.remark ? `Remark: ${commentToPlainText(details.remark).replace(/\s*\n\s*/g, ' ')}` : '',
     ].filter(Boolean).join(' ')]);
 }
 

@@ -4,6 +4,8 @@ import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Landmark, Loader2, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import CommentEditor from '@/components/memos/CommentEditor';
+import { commentToPlainText } from '@/lib/rich-text';
 
 const naira = (v: number) => `₦${v.toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const toKobo = (s: string) => {
@@ -11,18 +13,13 @@ const toKobo = (s: string) => {
     return Number.isFinite(n) ? Math.round(n * 100) : NaN;
 };
 
-/** The remark as approval-comment HTML (escaped), for the approval history. */
-export function remarkToCommentHtml(remark: string): string {
-    const text = remark.trim();
-    if (!text) return '';
-    const esc = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    return `<p>${esc.replace(/\n/g, '<br>')}</p>`;
-}
-
 export interface SendToAccountantValues {
     approvedAmount: string;
+    /** Rich text (HTML), or '' when empty */
     remark: string;
 }
+
+const REMARK_MAX_CHARS = 1000;
 
 /**
  * Asks the approver how much of the requested amount is approved, and for an optional remark,
@@ -63,17 +60,19 @@ export default function SendToAccountantModal({
     const over = approvedK !== null && requestedK !== null && approvedK > requestedK;
     const missing = hasRequest && approvedK === null;
     const partial = !invalid && !over && approvedK !== null && requestedK !== null && approvedK < requestedK;
-    const blocked = invalid || over || missing || remark.length > 1000;
+    const remarkChars = remark ? commentToPlainText(remark).length : 0;
+    const remarkTooLong = remarkChars > REMARK_MAX_CHARS;
+    const blocked = invalid || over || missing || remarkTooLong;
 
     const submit = (e: React.FormEvent) => {
         e.preventDefault();
         if (blocked || isLoading) return;
-        onConfirm({ approvedAmount: amount.trim(), remark: remark.trim() });
+        onConfirm({ approvedAmount: amount.trim(), remark });
     };
 
     return createPortal(
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="send-acct-title">
-            <form onSubmit={submit} className="relative w-full max-w-lg bg-white rounded-2xl shadow-2xl p-6 space-y-5 animate-in zoom-in-95 duration-200">
+            <form onSubmit={submit} className="relative w-[90vw] md:w-[75vw] max-h-[92vh] overflow-y-auto bg-white rounded-2xl shadow-2xl p-5 md:p-8 space-y-5 animate-in zoom-in-95 duration-200">
                 <button type="button" onClick={onClose} disabled={isLoading} aria-label="Close" className="absolute top-4 right-4 p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100">
                     <X size={18} />
                 </button>
@@ -136,17 +135,20 @@ export default function SendToAccountantModal({
                         : 'Leave empty if there is no amount to approve; the Accountant will set it.'}
                 </p>
 
-                <label className="block space-y-1">
-                    <span className="block text-[9px] font-black uppercase tracking-widest text-slate-500">Remark for the Accountant (optional)</span>
-                    <textarea
-                        rows={3}
-                        maxLength={1000}
+                <div className="space-y-1.5">
+                    <div className="flex items-baseline justify-between gap-3">
+                        <span className="block text-[9px] font-black uppercase tracking-widest text-slate-500">Remark for the Accountant (optional)</span>
+                        <span className={cn('text-[10px] font-semibold tabular-nums', remarkTooLong ? 'text-rose-600' : 'text-slate-400')}>
+                            {remarkChars.toLocaleString()} / {REMARK_MAX_CHARS.toLocaleString()}
+                        </span>
+                    </div>
+                    <CommentEditor
                         value={remark}
-                        onChange={e => setRemark(e.target.value)}
+                        onChange={setRemark}
                         placeholder={partial ? 'e.g. Approved for 2 laptops only; the printer is deferred to next quarter.' : 'e.g. Pay directly to the vendor; release before Friday.'}
-                        className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 resize-y"
+                        contentClassName="[&_.comment-editor]:min-h-[220px] md:[&_.comment-editor]:min-h-[260px] [&_.comment-editor]:max-h-[45vh]"
                     />
-                </label>
+                </div>
 
                 <div className="flex flex-col-reverse sm:flex-row gap-2 sm:justify-end">
                     <button type="button" onClick={onClose} disabled={isLoading} className="px-5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-bold uppercase tracking-widest">

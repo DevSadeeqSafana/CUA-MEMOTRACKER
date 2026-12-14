@@ -25,6 +25,7 @@ import {
     Tag,
     X
 } from 'lucide-react';
+import CommentContent from '@/components/memos/CommentContent';
 import { cn, formatDate } from '@/lib/utils';
 import Pagination from '@/components/ui/Pagination';
 import { updateFinanceMemoProcessingStatus } from '@/lib/actions';
@@ -799,7 +800,7 @@ export default function AccountantProcessingView({ initialMemos }: AccountantPro
                                                 </p>
                                             )}
                                             {activeModalMemo.approval_remark && (
-                                                <p className="text-xs font-medium text-slate-700 whitespace-pre-line break-words">“{activeModalMemo.approval_remark}”</p>
+                                                <CommentContent value={activeModalMemo.approval_remark} className="text-xs font-medium text-slate-700 break-words" />
                                             )}
                                         </div>
                                     )}

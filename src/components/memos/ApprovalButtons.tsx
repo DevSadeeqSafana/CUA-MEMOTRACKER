@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { CheckCircle2, XCircle, Loader2, Landmark } from 'lucide-react';
 import { approveMemo, rejectMemo } from '@/lib/actions';
 import PromptModal from '@/components/ui/PromptModal';
-import SendToAccountantModal, { remarkToCommentHtml, type SendToAccountantValues } from '@/components/memos/SendToAccountantModal';
+import SendToAccountantModal, { type SendToAccountantValues } from '@/components/memos/SendToAccountantModal';
 import toast from 'react-hot-toast';
 
 interface ApprovalButtonsProps {
@@ -126,7 +126,7 @@ export default function ApprovalButtons({ memoId, approvalId, canSendToAccountan
             <SendToAccountantModal
                 isOpen={approveMode === 'send'}
                 onClose={() => setApproveMode(null)}
-                onConfirm={(values) => handleApprove(remarkToCommentHtml(values.remark), true, values)}
+                onConfirm={(values) => handleApprove(values.remark, true, values)}
                 memoTitle={memoTitle}
                 requestedAmount={requestedAmount}
                 title="Approve & Send to Accountant"
