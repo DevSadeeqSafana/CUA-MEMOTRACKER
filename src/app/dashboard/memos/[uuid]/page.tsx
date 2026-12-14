@@ -536,6 +536,7 @@ export default async function MemoDetailsPage({
                         availableUsers={availableUsers}
                         availableManagers={availableManagers}
                         canSendToAccountant={canSendToAccountant}
+                        requestedAmount={budgetGrandTotal}
                     />
                 ) : (
                     <div className="bg-[#0b2a5b] border border-blue-900 rounded-2xl p-5 md:p-6 flex flex-wrap items-center justify-between gap-x-6 gap-y-5 shadow-xl relative overflow-hidden group">
@@ -575,7 +576,7 @@ export default async function MemoDetailsPage({
                                     availableManagers={availableManagers}
                                 />
                             )}
-                            <ApprovalButtons memoId={memo.id} approvalId={currentApproval.id} canSendToAccountant={canSendToAccountant} />
+                            <ApprovalButtons memoId={memo.id} approvalId={currentApproval.id} canSendToAccountant={canSendToAccountant} memoTitle={memo.title} requestedAmount={budgetGrandTotal} />
                         </div>
                     </div>
                 )
@@ -607,7 +608,7 @@ export default async function MemoDetailsPage({
                                 </div>
                             </div>
                             <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3">
-                            {canSendReceivedToAccountant && <SendToAccountantButton memoId={memo.id} memoTitle={memo.title} />}
+                            {canSendReceivedToAccountant && <SendToAccountantButton memoId={memo.id} memoTitle={memo.title} requestedAmount={budgetGrandTotal} />}
                             {canForward && (
                                 <ConsultationThread
                                     memoId={memo.id}
@@ -647,7 +648,7 @@ export default async function MemoDetailsPage({
                                     decision={recipientRecord?.decision || null}
                                     acknowledgedAt={recipientRecord?.acknowledged_at || null}
                                 />
-                                {canSendReceivedToAccountant && <SendToAccountantButton memoId={memo.id} memoTitle={memo.title} />}
+                                {canSendReceivedToAccountant && <SendToAccountantButton memoId={memo.id} memoTitle={memo.title} requestedAmount={budgetGrandTotal} />}
                                 {canForward && (
                                     <ConsultationThread
                                         memoId={memo.id}

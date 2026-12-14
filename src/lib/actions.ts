@@ -131,9 +131,51 @@ async function isApproverGroupMember(userId: number | string) {
     }
 }
 
+/** What the approver states when sending a memo to the Accountant. */
+export type AccountantSendInput = {
+    /** How much of the requested amount is approved (naira). Required when the memo has budget items. */
+    approvedAmount?: string | number | null;
+    /** Note for the Accountant (plain text). */
+    remark?: string | null;
+};
+
+type AccountantSendDetails = { requestedK: number | null; approvedK: number | null; remark: string | null };
+
+const nairaText = (k: number) => `NGN ${(k / 100).toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+/**
+ * Checks the approved amount and remark against the memo's requested amount (its budget
+ * items total). The approved amount may be less than requested, never more.
+ */
+async function prepareAccountantSend(memoId: number, input?: AccountantSendInput): Promise<AccountantSendDetails | { error: string }> {
+    const rows = await query('SELECT SUM(total) AS requested FROM memo_budget_items WHERE memo_id = ?', [memoId]) as any[];
+    const requestedK = rows[0]?.requested !== null && rows[0]?.requested !== undefined ? Math.round(Number(rows[0].requested) * 100) : null;
+    const hasRequest = requestedK !== null && requestedK > 0;
+
+    const rawAmount = String(input?.approvedAmount ?? '').replace(/,/g, '').trim();
+    let approvedK: number | null = null;
+    if (rawAmount) {
+        const n = Number(rawAmount);
+        if (!Number.isFinite(n) || n <= 0) return { error: 'Enter the approved amount as a number greater than zero, e.g. 450000.' };
+        approvedK = Math.round(n * 100);
+        if (approvedK > 999999999999999) return { error: 'The approved amount is too large.' };
+        if (hasRequest && approvedK > requestedK!) {
+            return { error: `The approved amount cannot be more than the ${nairaText(requestedK!)} requested.` };
+        }
+    } else if (hasRequest) {
+        return { error: 'Enter how much of the requested amount you approve.' };
+    }
+
+    const remark = String(input?.remark ?? '').replace(/\r\n/g, '\n').trim();
+    if (remark.length > 1000) return { error: 'The remark must be 1,000 characters or fewer.' };
+
+    return { requestedK: hasRequest ? requestedK : null, approvedK, remark: remark || null };
+}
+
 // Routes a memo an approver-group member explicitly sent to the Accountant,
-// regardless of whether it looks like a finance memo.
-async function sendMemoToAccountant(memoId: number, senderId: number | string) {
+// regardless of whether it looks like a finance memo. The approved amount (if any)
+// becomes the total owed in the Accountant's queue.
+async function sendMemoToAccountant(memoId: number, senderId: number | string, details?: AccountantSendDetails) {
     const accountantId = await getAccountantUserId();
     if (!accountantId) throw new UserFacingError('No Accountant is configured to receive this memo.');
 
@@ -146,11 +188,30 @@ async function sendMemoToAccountant(memoId: number, senderId: number | string) {
     `, [senderId, memoId]) as any[];
     const { title, sender_name } = rows[0] || {};
 
-    await query(`
-        INSERT INTO memo_finance_processing (memo_id, accountant_id, status)
-        VALUES (?, ?, 'Pending Processing')
-        ON DUPLICATE KEY UPDATE accountant_id = VALUES(accountant_id)
-    `, [memoId, accountantId]);
+    const toNaira = (k: number | null | undefined) => (k === null || k === undefined ? null : (k / 100).toFixed(2));
+    try {
+        await query(`
+            INSERT INTO memo_finance_processing
+                (memo_id, accountant_id, status, total_amount, requested_amount, approved_amount, approval_remark, sent_by, sent_at)
+            VALUES (?, ?, 'Pending Processing', ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON DUPLICATE KEY UPDATE
+                accountant_id = VALUES(accountant_id),
+                total_amount = COALESCE(VALUES(total_amount), total_amount),
+                requested_amount = VALUES(requested_amount),
+                approved_amount = VALUES(approved_amount),
+                approval_remark = VALUES(approval_remark),
+                sent_by = VALUES(sent_by),
+                sent_at = VALUES(sent_at)
+        `, [memoId, accountantId, toNaira(details?.approvedK), toNaira(details?.requestedK), toNaira(details?.approvedK), details?.remark ?? null, senderId]);
+    } catch (e: any) {
+        // Database without migrations/20261214_finance_approved_amount.sql: keep the total owed
+        if (e?.code !== 'ER_BAD_FIELD_ERROR') throw e;
+        await query(`
+            INSERT INTO memo_finance_processing (memo_id, accountant_id, status, total_amount)
+            VALUES (?, ?, 'Pending Processing', ?)
+            ON DUPLICATE KEY UPDATE accountant_id = VALUES(accountant_id), total_amount = COALESCE(VALUES(total_amount), total_amount)
+        `, [memoId, accountantId, toNaira(details?.approvedK)]);
+    }
 
     await query(`
         INSERT IGNORE INTO memo_recipients (memo_id, recipient_id, recipient_type)
@@ -160,12 +221,20 @@ async function sendMemoToAccountant(memoId: number, senderId: number | string) {
     await query(`
         INSERT INTO notifications (user_id, memo_id, message)
         VALUES (?, ?, ?)
-    `, [accountantId, memoId, `${sender_name} approved the memo "${title}" and sent it to you for processing.`]);
+    `, [accountantId, memoId, [
+        `${sender_name} approved the memo "${title}" and sent it to you for processing.`,
+        details?.approvedK != null
+            ? (details.requestedK != null && details.approvedK < details.requestedK
+                ? `Approved ${nairaText(details.approvedK)} of the ${nairaText(details.requestedK)} requested.`
+                : `Approved amount: ${nairaText(details.approvedK)}.`)
+            : '',
+        details?.remark ? `Remark: ${details.remark}` : '',
+    ].filter(Boolean).join(' ')]);
 }
 
 // An approver-group member who received a distributed memo (or approved it
 // earlier in the chain) sends it to the Accountant after the fact.
-export async function sendReceivedMemoToAccountant(memoId: number) {
+export async function sendReceivedMemoToAccountant(memoId: number, input?: AccountantSendInput) {
     const session = await auth();
     if (!session?.user?.id) return { success: false, error: NOT_AUTHORIZED_MESSAGE };
     const userId = parseInt(session.user.id);
@@ -188,8 +257,10 @@ export async function sendReceivedMemoToAccountant(memoId: number) {
         }
         if (memo.in_queue) return { success: false, error: 'This memo is already in the Accountant\'s finance queue.' };
         if (!(await getAccountantUserId())) return { success: false, error: 'No Accountant is configured to receive this memo.' };
+        const details = await prepareAccountantSend(memoId, input);
+        if ('error' in details) return { success: false, error: details.error };
 
-        await sendMemoToAccountant(memoId, userId);
+        await sendMemoToAccountant(memoId, userId, details);
 
         // Sending it on is an approval: record it on the recipient row too
         await query(
@@ -203,7 +274,12 @@ export async function sendReceivedMemoToAccountant(memoId: number) {
 
         await query(
             'INSERT INTO audit_logs (user_id, action, table_name, record_id, new_value) VALUES (?, ?, ?, ?, ?)',
-            [userId, 'SEND_TO_ACCOUNTANT', 'memos', memoId, JSON.stringify({ via: memo.is_recipient ? 'recipient' : 'approver' })]
+            [userId, 'SEND_TO_ACCOUNTANT', 'memos', memoId, JSON.stringify({
+                via: memo.is_recipient ? 'recipient' : 'approver',
+                requestedAmount: details.requestedK != null ? (details.requestedK / 100).toFixed(2) : null,
+                approvedAmount: details.approvedK != null ? (details.approvedK / 100).toFixed(2) : null,
+                remark: details.remark,
+            })]
         );
 
         // A recipient's approval of a distributed memo is the final approval
@@ -420,7 +496,7 @@ export async function createMemo(data: FormData, isDraft: boolean) {
     }
 }
 
-export async function approveMemo(memoId: number, approvalId: number, comments: string = '', sendToAccountant: boolean = false) {
+export async function approveMemo(memoId: number, approvalId: number, comments: string = '', sendToAccountant: boolean = false, finance?: AccountantSendInput) {
     const session = await auth();
     if (!session?.user) throw new Error('Unauthorized');
     comments = isCommentEmpty(comments) ? '' : sanitizeCommentHtml(comments);
@@ -437,6 +513,13 @@ export async function approveMemo(memoId: number, approvalId: number, comments: 
             if (!(await getAccountantUserId())) {
                 return { success: false, error: 'No Accountant is configured to receive this memo.' };
             }
+        }
+        // Checked before the approval is recorded, so a bad amount changes nothing
+        let accountantDetails: AccountantSendDetails | undefined;
+        if (sendToAccountant) {
+            const prepared = await prepareAccountantSend(memoId, finance);
+            if ('error' in prepared) return { success: false, error: prepared.error };
+            accountantDetails = prepared;
         }
 
         // Fetch step_order before modifying the record
@@ -461,7 +544,7 @@ export async function approveMemo(memoId: number, approvalId: number, comments: 
         );
 
         if (sendToAccountant) {
-            await sendMemoToAccountant(memoId, session.user.id!);
+            await sendMemoToAccountant(memoId, session.user.id!, accountantDetails);
             revalidatePath('/dashboard/accountant');
         }
 
@@ -2608,6 +2691,26 @@ export async function getAccountantFinanceMemos(statusFilter?: string) {
         for (const m of memos) {
             m.is_imprest = imprestByProcessing.has(Number(m.processing_id));
             m.imprest_expense_count = imprestByProcessing.get(Number(m.processing_id)) ?? 0;
+        }
+
+        // What the approver approved when sending it (fetched separately so the queue
+        // still loads before migrations/20261214_finance_approved_amount.sql)
+        const approvalRows = await (query(`
+            SELECT fp.id AS processing_id, fp.requested_amount, fp.approved_amount, fp.approval_remark, fp.sent_at,
+                   COALESCE(CONCAT(hs.FirstName, ' ', hs.Surname), u.username) AS sent_by_name
+            FROM memo_finance_processing fp
+            LEFT JOIN memo_system_users u ON u.id = fp.sent_by
+            LEFT JOIN hr_staff hs ON hs.StaffID = u.staff_id
+            WHERE fp.approved_amount IS NOT NULL OR fp.approval_remark IS NOT NULL
+        `) as Promise<any[]>).catch(() => [] as any[]);
+        const approvalByProcessing = new Map(approvalRows.map(r => [Number(r.processing_id), r]));
+        for (const m of memos) {
+            const a = approvalByProcessing.get(Number(m.processing_id));
+            m.requested_amount = a?.requested_amount ?? null;
+            m.approved_amount = a?.approved_amount ?? null;
+            m.approval_remark = a?.approval_remark ?? null;
+            m.approval_sent_by = a?.sent_by_name ?? null;
+            m.approval_sent_at = a?.sent_at ?? null;
         }
 
         return { success: true, memos };

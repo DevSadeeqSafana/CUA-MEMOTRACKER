@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { CheckCircle2, XCircle, Loader2, Landmark } from 'lucide-react';
 import { approveMemo, rejectMemo } from '@/lib/actions';
 import PromptModal from '@/components/ui/PromptModal';
+import SendToAccountantModal, { remarkToCommentHtml, type SendToAccountantValues } from '@/components/memos/SendToAccountantModal';
 import toast from 'react-hot-toast';
 
 interface ApprovalButtonsProps {
@@ -11,19 +12,22 @@ interface ApprovalButtonsProps {
     approvalId: number;
     // Approver-group members may also approve and send the memo to the Accountant
     canSendToAccountant?: boolean;
+    memoTitle?: string;
+    /** The memo's budget items total (0 when it has none) */
+    requestedAmount?: number;
 }
 
-export default function ApprovalButtons({ memoId, approvalId, canSendToAccountant = false }: ApprovalButtonsProps) {
+export default function ApprovalButtons({ memoId, approvalId, canSendToAccountant = false, memoTitle = 'This memo', requestedAmount = 0 }: ApprovalButtonsProps) {
     const [isLoading, setIsLoading] = useState(false);
     const [isCompleted, setIsCompleted] = useState(false);
     const [showRejectModal, setShowRejectModal] = useState(false);
     // null = closed; 'approve' = approve only; 'send' = approve and send to the Accountant
     const [approveMode, setApproveMode] = useState<null | 'approve' | 'send'>(null);
 
-    const handleApprove = async (comments: string = '', sendToAccountant: boolean = false) => {
+    const handleApprove = async (comments: string = '', sendToAccountant: boolean = false, finance?: SendToAccountantValues) => {
         setIsLoading(true);
         try {
-            const result = await approveMemo(memoId, approvalId, comments, sendToAccountant);
+            const result = await approveMemo(memoId, approvalId, comments, sendToAccountant, finance);
             if (result.success) {
                 toast.success(sendToAccountant ? 'Memo approved and sent to the Accountant' : 'Memo approved successfully');
                 setIsCompleted(true);
@@ -109,15 +113,25 @@ export default function ApprovalButtons({ memoId, approvalId, canSendToAccountan
             />
 
             <PromptModal
-                isOpen={approveMode !== null}
+                isOpen={approveMode === 'approve'}
                 onClose={() => setApproveMode(null)}
-                onConfirm={(comments) => handleApprove(comments, approveMode === 'send')}
-                title={approveMode === 'send' ? 'Approve & Send to Accountant' : 'Approve Memo'}
-                description={approveMode === 'send'
-                    ? 'Your approval will also send this memo to the Accountant\'s desk for financial processing. You may add an optional note.'
-                    : 'Optional: Add a signature note or administrative comment to this approval.'}
+                onConfirm={(comments) => handleApprove(comments, false)}
+                title="Approve Memo"
+                description="Optional: Add a signature note or administrative comment to this approval."
                 placeholder="Write a note (optional)..."
-                confirmText={approveMode === 'send' ? 'Approve & Send' : 'Approve Memo'}
+                confirmText="Approve Memo"
+                isLoading={isLoading}
+            />
+
+            <SendToAccountantModal
+                isOpen={approveMode === 'send'}
+                onClose={() => setApproveMode(null)}
+                onConfirm={(values) => handleApprove(remarkToCommentHtml(values.remark), true, values)}
+                memoTitle={memoTitle}
+                requestedAmount={requestedAmount}
+                title="Approve & Send to Accountant"
+                description={`Your approval of "${memoTitle}" also sends it to the Accountant's desk for financial processing.`}
+                confirmText="Approve & Send"
                 isLoading={isLoading}
             />
         </div>

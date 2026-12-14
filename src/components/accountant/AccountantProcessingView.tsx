@@ -507,6 +507,11 @@ export default function AccountantProcessingView({ initialMemos }: AccountantPro
                                                             {amount - paid > 0 && <span className="text-violet-600"> · Bal {naira(amount - paid)}</span>}
                                                         </span>
                                                     )}
+                                                    {memo.approved_amount != null && Number(memo.requested_amount) > Number(memo.approved_amount) && (
+                                                        <span className="text-[10px] font-bold text-amber-700" title={`Requested ${naira(Number(memo.requested_amount))}`}>
+                                                            Part approved of {naira(Number(memo.requested_amount))}
+                                                        </span>
+                                                    )}
                                                     {(memo.payee_name || memo.vendor_name) && (
                                                         <span className="text-[10px] text-slate-500 font-semibold line-clamp-1">To: {memo.payee_name || memo.vendor_name}</span>
                                                     )}
@@ -773,6 +778,32 @@ export default function AccountantProcessingView({ initialMemos }: AccountantPro
 
                                 {/* ── Right: how much, and payments ── */}
                                 <div className="space-y-5">
+                                    {/* What the approver approved when sending it here */}
+                                    {(activeModalMemo.approved_amount != null || activeModalMemo.approval_remark) && (
+                                        <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 space-y-1.5">
+                                            <p className="text-[9px] font-black uppercase tracking-widest text-amber-700">
+                                                Approval{activeModalMemo.approval_sent_by ? ` by ${activeModalMemo.approval_sent_by}` : ''}
+                                                {activeModalMemo.approval_sent_at ? ` · ${new Date(activeModalMemo.approval_sent_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}` : ''}
+                                            </p>
+                                            {activeModalMemo.approved_amount != null && (
+                                                <p className="text-sm font-black text-slate-800">
+                                                    Approved {naira(Number(activeModalMemo.approved_amount))}
+                                                    {activeModalMemo.requested_amount != null && (
+                                                        <span className="font-semibold text-slate-500">
+                                                            {' '}of {naira(Number(activeModalMemo.requested_amount))} requested
+                                                            {Number(activeModalMemo.approved_amount) < Number(activeModalMemo.requested_amount) && (
+                                                                <span className="ml-1 text-amber-700">({Math.round((Number(activeModalMemo.approved_amount) / Number(activeModalMemo.requested_amount)) * 100)}%)</span>
+                                                            )}
+                                                        </span>
+                                                    )}
+                                                </p>
+                                            )}
+                                            {activeModalMemo.approval_remark && (
+                                                <p className="text-xs font-medium text-slate-700 whitespace-pre-line break-words">“{activeModalMemo.approval_remark}”</p>
+                                            )}
+                                        </div>
+                                    )}
+
                                     {/* Amount summary */}
                                     <div>
                                         <label htmlFor="fp-total" className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">Total Amount Owed (NGN)</label>
