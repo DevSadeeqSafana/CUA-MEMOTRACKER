@@ -1,11 +1,16 @@
 'use client';
 
+import ModalPortal from '@/components/ui/ModalPortal';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Reply, ReplyAll, Forward, MessageSquareReply, Send, Loader2, X, Search } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { postMemoReply, markMemoRepliesRead, searchUsersForConsultation } from '@/lib/actions';
 import type { MemoReplyMessage, ReplyRecipientType } from '@/lib/actions';
+import { UploadError, type UploadedFile } from '@/lib/client-upload';
+import { uploadReplyFiles } from '@/lib/reply-upload';
+import { queueReply } from '@/lib/offline-outbox';
+import FileAttachField, { AttachmentChip, MessageAttachments } from '@/components/memos/FileAttachField';
 import { isCommentEmpty } from '@/lib/rich-text';
 import { cn, formatDate } from '@/lib/utils';
 import CommentEditor from '@/components/memos/CommentEditor';
@@ -151,22 +156,62 @@ function ReplyComposer({ memoId, memoTitle, state, onClose }: { memoId: number; 
     const [showCopies, setShowCopies] = useState(state.cc.length > 0 || state.bcc.length > 0);
     const [message, setMessage] = useState('');
     const [sending, setSending] = useState(false);
+    const [files, setFiles] = useState<File[]>([]);
+    const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
 
     const isForward = state.mode === 'forward';
-    const canSend = to.length > 0 && (isForward || !isCommentEmpty(message)) && !sending;
+    // Forwarding passes the original files on; the sender can drop any of them
+    const parentFiles = isForward ? state.parent?.attachments ?? [] : [];
+    const [keepIds, setKeepIds] = useState<number[]>(parentFiles.map(f => f.id));
+    const canSend = to.length > 0 && (isForward || !isCommentEmpty(message) || files.length > 0) && !sending;
     const ids = (list: ReplyPerson[]) => list.map(p => p.id);
+
 
     const send = async () => {
         if (!to.length) { toast.error('Add at least one person in the "To" field.'); return; }
-        if (!isForward && isCommentEmpty(message)) { toast.error('Write a reply before sending.'); return; }
+        if (!isForward && isCommentEmpty(message) && files.length === 0) { toast.error('Write a reply or attach a file before sending.'); return; }
         setSending(true);
         try {
             const body = (isCommentEmpty(message) ? '' : message) + (isForward && state.parent ? forwardedBlock(state.parent) : '');
+
+            // No connection: keep the reply (and its files) on this device; it is sent on reconnect
+            if (!navigator.onLine) {
+                await queueReply({
+                    memoId,
+                    memoTitle,
+                    input: {
+                        to: ids(to), cc: ids(cc), bcc: ids(bcc),
+                        message: body,
+                        parentId: state.parent?.id ?? null,
+                        mode: isForward ? 'forward' : 'reply',
+                        keepAttachmentIds: keepIds,
+                    },
+                    files,
+                });
+                toast.success("You're offline. The reply is saved and will be sent when you reconnect.");
+                onClose();
+                return;
+            }
+
+            let uploaded: UploadedFile[] = [];
+            if (files.length > 0) {
+                setProgress({ done: 0, total: files.length });
+                try {
+                    uploaded = await uploadReplyFiles(memoId, files, (done, total) => setProgress({ done, total }));
+                } catch (e) {
+                    toast.error(e instanceof UploadError ? e.message : "We couldn't upload the attachments. Please try again.");
+                    return;
+                } finally {
+                    setProgress(null);
+                }
+            }
             const res = await postMemoReply(memoId, {
                 to: ids(to), cc: ids(cc), bcc: ids(bcc),
                 message: body,
                 parentId: state.parent?.id ?? null,
                 mode: isForward ? 'forward' : 'reply',
+                attachments: uploaded,
+                keepAttachmentIds: keepIds,
             });
             if (res.success) {
                 const total = to.length + cc.length + bcc.length;
@@ -184,6 +229,7 @@ function ReplyComposer({ memoId, memoTitle, state, onClose }: { memoId: number; 
     };
 
     return (
+        <ModalPortal>
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-[2.5vw] backdrop-blur-sm md:p-4" onClick={onClose}>
             <div
                 role="dialog"
@@ -233,6 +279,13 @@ function ReplyComposer({ memoId, memoTitle, state, onClose }: { memoId: number; 
                         placeholder={isForward ? 'Add a note (optional)…' : 'Write your reply…'}
                     />
 
+                    <FileAttachField files={files} onChange={setFiles} disabled={sending} progress={progress} extraCount={keepIds.length}>
+                        {keepIds.length > 0 ? parentFiles.filter(f => keepIds.includes(f.id)).map(f => (
+                            <AttachmentChip key={`keep-${f.id}`} name={f.name} size={f.size} note="forwarded" disabled={sending}
+                                onRemove={() => setKeepIds(prev => prev.filter(id => id !== f.id))} />
+                        )) : null}
+                    </FileAttachField>
+
                     {isForward && state.parent && (
                         <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
                             <p className="mb-1 text-[10px] font-black uppercase tracking-widest text-slate-400">
@@ -264,6 +317,7 @@ function ReplyComposer({ memoId, memoTitle, state, onClose }: { memoId: number; 
                 </div>
             </div>
         </div>
+        </ModalPortal>
     );
 }
 
@@ -371,7 +425,9 @@ function ReplyCard({ node, depth, currentUserId, onCompose }: {
                     <span className="text-[10px] font-medium text-slate-400">{formatDate(node.created_at)}</span>
                 </header>
 
-                <CommentContent value={node.message} className="mt-2 text-xs text-slate-700" />
+                {node.message && <CommentContent value={node.message} className="mt-2 text-xs text-slate-700" />}
+
+                <MessageAttachments files={node.attachments} />
 
                 <div className="mt-3 flex flex-wrap gap-2">
                     <button type="button" onClick={() => onCompose('reply', node)} className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[10px] font-black uppercase tracking-widest text-[#0b2a5b] transition-colors hover:bg-slate-50">

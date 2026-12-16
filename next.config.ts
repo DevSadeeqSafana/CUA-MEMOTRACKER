@@ -10,8 +10,20 @@ const nextConfig: NextConfig = {
   // react-pdf (memo PDF export) ships its own font/layout engines; load it from
   // node_modules at runtime instead of bundling it.
   serverExternalPackages: ["@react-pdf/renderer"],
+  env: {
+    // Stamped into the service worker (src/app/sw.js/route.ts): a new value on every
+    // build is what tells installed apps that an update is available.
+    NEXT_PUBLIC_BUILD_ID: process.env.VERCEL_GIT_COMMIT_SHA?.slice(0, 12) || String(Date.now()),
+  },
   async headers() {
     return [
+      {
+        source: "/sw.js",
+        headers: [
+          { key: "Cache-Control", value: "no-cache, no-store, must-revalidate" },
+          { key: "Service-Worker-Allowed", value: "/" },
+        ],
+      },
       {
         source: "/(.*)",
         headers: [

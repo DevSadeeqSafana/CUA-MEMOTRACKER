@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { ChevronDown, LogOut, Settings } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useClickAway } from '@/hooks/use-click-away';
+import { clearOfflineData } from '@/lib/pwa-client';
+import { listQueuedReplies } from '@/lib/offline-outbox';
 
 interface UserMenuProps {
     name?: string | null;
@@ -84,7 +86,19 @@ export default function UserMenu({ name, email, roles, handleSignOut }: UserMenu
                             <Settings size={17} />
                             Account Settings
                         </Link>
-                        <form action={handleSignOut}>
+                        <form
+                            action={handleSignOut}
+                            onSubmit={async e => {
+                                // Shared devices: leave no saved pages or unsent replies behind
+                                e.preventDefault();
+                                const queued = await listQueuedReplies().catch(() => []);
+                                if (queued.length > 0 && !window.confirm(
+                                    `${queued.length} ${queued.length === 1 ? 'reply has' : 'replies have'} not been sent yet (no connection). Logging out deletes ${queued.length === 1 ? 'it' : 'them'}. Log out anyway?`
+                                )) return;
+                                await clearOfflineData();
+                                handleSignOut();
+                            }}
+                        >
                             <button
                                 role="menuitem"
                                 className="flex items-center gap-3 w-full px-3 py-2.5 rounded-lg text-sm font-medium text-red-600 hover:bg-red-50 transition-colors"

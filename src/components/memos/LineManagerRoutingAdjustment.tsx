@@ -1,5 +1,6 @@
 'use client';
 
+import ModalPortal from '@/components/ui/ModalPortal';
 import { useState } from 'react';
 import {
     Users,
@@ -109,6 +110,7 @@ export default function LineManagerRoutingAdjustment({
     }
 
     return (
+        <ModalPortal>
         <div className="fixed inset-0 z-[100] bg-slate-900/80 backdrop-blur-md flex items-center justify-center p-4">
             <div className="bg-white rounded-2xl modal-panel max-h-[90vh] overflow-hidden shadow-2xl border border-slate-200 flex flex-col animate-in zoom-in-95 duration-300">
                 {/* Header */}
@@ -301,5 +303,6 @@ export default function LineManagerRoutingAdjustment({
                 </div>
             </div>
         </div>
+        </ModalPortal>
     );
 }

@@ -1,5 +1,6 @@
 'use client';
 
+import ModalPortal from '@/components/ui/ModalPortal';
 import { useEffect, useMemo, useState } from 'react';
 import {
     CheckCircle2, XCircle, FilePlus, Send, Landmark, Pencil, Paperclip,
@@ -139,6 +140,7 @@ export default function AuditTrailButton({ events, referenceNumber }: { events: 
             </button>
 
             {open && (
+                <ModalPortal>
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-[2.5vw] backdrop-blur-sm md:p-4" onClick={() => setOpen(false)}>
                     <div
                         role="dialog"
@@ -311,6 +313,7 @@ export default function AuditTrailButton({ events, referenceNumber }: { events: 
                         </div>
                     </div>
                 </div>
+                </ModalPortal>
             )}
         </>
     );

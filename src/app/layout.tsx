@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Inter, Source_Serif_4 } from "next/font/google";
 import "./globals.css";
 import { Toaster } from "react-hot-toast";
@@ -16,6 +16,16 @@ const sourceSerif = Source_Serif_4({
 export const metadata: Metadata = {
   title: "IMTS - Cosmopolitan University Abuja",
   description: "Internal Memo Tracker System for Cosmopolitan University Abuja.",
+  applicationName: "IMTS",
+  // Installed on iPhone / iPad from Safari's "Add to Home Screen"
+  appleWebApp: { capable: true, title: "IMTS", statusBarStyle: "default" },
+};
+
+export const viewport: Viewport = {
+  themeColor: "#0b2a5b",
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
 };
 
 import GoogleAuthProvider from "@/components/providers/GoogleAuthProvider";

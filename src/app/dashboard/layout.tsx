@@ -3,6 +3,9 @@ import Sidebar from '@/components/layout/Sidebar';
 import GlobalSearch from '@/components/layout/GlobalSearch';
 import NotificationBell from '@/components/layout/NotificationBell';
 import UserMenu from '@/components/layout/UserMenu';
+import ServiceWorkerRegister from '@/components/pwa/ServiceWorkerRegister';
+import InstallPrompt from '@/components/pwa/InstallPrompt';
+import OfflineStatus from '@/components/pwa/OfflineStatus';
 
 export default async function DashboardLayout({
     children,
@@ -34,6 +37,8 @@ export default async function DashboardLayout({
             <main className="md:pl-64 md:sb-collapsed:pl-[4.5rem] transition-[padding] duration-300 w-full flex flex-col min-h-screen h-screen overflow-y-auto bg-[radial-gradient(ellipse_at_top_right,#dde9f6_0%,#eef3fa_40%,#f4f7fb_75%)] relative pt-16 md:pt-0">
                 {/* Top bar: global search, notifications and account menu; sticky while the page scrolls */}
                 <header className="sticky top-0 z-30 bg-white/75 backdrop-blur-md border-b border-slate-200/70">
+                    {/* Offline notice and replies waiting to be sent */}
+                    <OfflineStatus />
                     <div className="max-w-[1400px] mx-auto px-4 md:px-8 lg:px-10 h-16 flex items-center gap-3">
                         <GlobalSearch />
                         <div className="ml-auto flex items-center gap-2">
@@ -56,6 +61,9 @@ export default async function DashboardLayout({
                 </div>
             </main>
             {modal}
+            {/* Installable app: updates, and the install suggestion on phones and tablets */}
+            <ServiceWorkerRegister userId={session?.user?.id ?? null} />
+            <InstallPrompt />
         </div>
     );
 }

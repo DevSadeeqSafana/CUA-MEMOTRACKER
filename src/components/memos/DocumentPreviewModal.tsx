@@ -1,5 +1,6 @@
 'use client';
 
+import ModalPortal from '@/components/ui/ModalPortal';
 import { useState } from 'react';
 import { X, FileText, Download, Maximize2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -99,6 +100,7 @@ export default function DocumentPreviewModal({ fileUrl, fileName, fileType, file
 
             {/* The Modal */}
             {isOpen && (
+                <ModalPortal>
                 <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6 md:p-12 animate-in fade-in duration-200">
                     {/* Backdrop */}
                     <div 
@@ -182,6 +184,7 @@ export default function DocumentPreviewModal({ fileUrl, fileName, fileType, file
                         </div>
                     </div>
                 </div>
+                </ModalPortal>
             )}
         </>
     );

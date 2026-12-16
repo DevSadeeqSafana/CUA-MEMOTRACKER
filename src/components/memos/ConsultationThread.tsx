@@ -1,5 +1,6 @@
 'use client';
 
+import ModalPortal from '@/components/ui/ModalPortal';
 import { useState, useTransition, useRef, useEffect } from 'react';
 import {
     SendHorizonal,
@@ -18,6 +19,9 @@ import { isCommentEmpty } from '@/lib/rich-text';
 import CommentEditor from '@/components/memos/CommentEditor';
 import CommentContent from '@/components/memos/CommentContent';
 import SendToAccountantButton from '@/components/memos/SendToAccountantButton';
+import FileAttachField, { MessageAttachments, type MessageAttachment } from '@/components/memos/FileAttachField';
+import { uploadReplyFiles } from '@/lib/reply-upload';
+import { UploadError, type UploadedFile } from '@/lib/client-upload';
 import {
     forwardMemoConsultation,
     respondToConsultation,
@@ -35,6 +39,7 @@ interface ConsultationNode {
     parent_id: number | null;
     type: 'Forward' | 'Response';
     created_at: string;
+    attachments?: MessageAttachment[];
 }
 
 interface Props {
@@ -110,36 +115,59 @@ function ConsultationModal({
     onClose: () => void;
     onDone: () => void;
 }) {
-    const [selectedUser, setSelectedUser] = useState<{ id: number; username: string } | null>(defaultTo || null);
+    type Person = { id: number; username: string; department?: string | null };
+    // Responding goes back to one person; forwarding can go to several (one thread each)
+    const multi = actionType === 'Forward';
+    const [selectedUsers, setSelectedUsers] = useState<Person[]>(defaultTo ? [defaultTo] : []);
     const [message, setMessage] = useState('');
+    const [files, setFiles] = useState<File[]>([]);
+    const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
     const [isPending, startTransition] = useTransition();
     const { query, setQuery, results, loading, setResults } = useUserSearch();
+    const chosen = new Set(selectedUsers.map(u => u.id));
+    const options = (results as Person[]).filter(u => !chosen.has(u.id));
+    const canPick = multi ? !defaultTo : selectedUsers.length === 0;
 
     const submit = () => {
-        if (!selectedUser || isCommentEmpty(message)) return;
+        if (selectedUsers.length === 0 || isCommentEmpty(message)) return;
         startTransition(async () => {
             try {
+                let uploaded: UploadedFile[] = [];
+                if (files.length > 0) {
+                    setProgress({ done: 0, total: files.length });
+                    try {
+                        uploaded = await uploadReplyFiles(memoId, files, (done, total) => setProgress({ done, total }));
+                    } catch (e) {
+                        toast.error(e instanceof UploadError ? e.message : "We couldn't upload the attachments. Please try again.");
+                        return;
+                    } finally {
+                        setProgress(null);
+                    }
+                }
                 const res = actionType === 'Response' && parentId !== null
                     // responding in thread
-                    ? await respondToConsultation(memoId, parentId, selectedUser.id, message)
-                    // new forward (top-level or child thread)
-                    : await forwardMemoConsultation(memoId, selectedUser.id, message, parentId);
+                    ? await respondToConsultation(memoId, parentId, selectedUsers[0].id, message, uploaded)
+                    // new forward (top-level or child thread), one thread per person
+                    : await forwardMemoConsultation(memoId, selectedUsers.map(u => u.id), message, parentId, uploaded);
                 if (!res?.success) {
                     toast.error(res?.error || 'Failed to send message. Please try again.');
                     return;
                 }
-                toast.success(actionType === 'Response' && parentId !== null ? 'Response sent successfully' : 'Memo forwarded for consultation');
+                toast.success(actionType === 'Response' && parentId !== null
+                    ? 'Response sent successfully'
+                    : `Memo forwarded for consultation to ${selectedUsers.length} ${selectedUsers.length === 1 ? 'person' : 'people'}`);
                 onDone();
-            } catch (error) {
+            } catch {
                 toast.error('Failed to send message. Please try again.');
             }
         });
     };
 
     return (
+        <ModalPortal>
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4" onClick={onClose}>
             <div
-                className="bg-white rounded-2xl shadow-2xl modal-panel p-6 space-y-5"
+                className="bg-white rounded-2xl shadow-2xl modal-panel p-6 space-y-5 max-h-[95vh] overflow-y-auto"
                 onClick={e => e.stopPropagation()}
             >
                 <div className="flex items-center justify-between">
@@ -151,35 +179,42 @@ function ConsultationModal({
 
                 {/* Recipient selector */}
                 <div className="space-y-2">
-                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Forward To</label>
-                    {selectedUser ? (
-                        <div className="flex items-center justify-between bg-blue-50 border border-blue-200 rounded-xl px-3 py-2">
-                            <div>
-                                <p className="text-xs font-black text-blue-900">{selectedUser.username}</p>
-                            </div>
-                            {!defaultTo && (
-                                <button onClick={() => setSelectedUser(null)} className="text-blue-400 hover:text-blue-600">
-                                    <X size={13} />
-                                </button>
-                            )}
+                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
+                        {multi ? 'Forward To' : 'Respond To'}
+                    </label>
+                    {selectedUsers.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                            {selectedUsers.map(u => (
+                                <span key={u.id} className="inline-flex max-w-full items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 py-1 pl-2.5 pr-1 text-[11px] font-black text-blue-900">
+                                    <span className="truncate">{u.username}</span>
+                                    {!defaultTo && (
+                                        <button type="button" aria-label={`Remove ${u.username}`} onClick={() => setSelectedUsers(prev => prev.filter(x => x.id !== u.id))}
+                                            className="rounded p-0.5 text-blue-400 hover:bg-blue-100 hover:text-blue-700">
+                                            <X size={11} />
+                                        </button>
+                                    )}
+                                </span>
+                            ))}
                         </div>
-                    ) : (
+                    )}
+                    {canPick && (
                         <div className="relative">
                             <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                             <input
                                 type="text"
                                 value={query}
                                 onChange={e => setQuery(e.target.value)}
-                                placeholder="Search by name or department…"
+                                placeholder={selectedUsers.length > 0 ? 'Add another person…' : 'Search by name or department…'}
                                 className="w-full pl-8 pr-3 py-2 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 outline-none"
                             />
-                            {(loading || results.length > 0) && (
-                                <div className="absolute top-full mt-1 left-0 right-0 bg-white border border-slate-200 rounded-xl shadow-xl overflow-hidden z-10">
+                            {(loading || options.length > 0) && (
+                                <div className="absolute top-full mt-1 left-0 right-0 bg-white border border-slate-200 rounded-xl shadow-xl overflow-hidden z-10 max-h-56 overflow-y-auto">
                                     {loading && <div className="px-3 py-2 text-xs text-slate-400 flex items-center gap-2"><Loader2 size={12} className="animate-spin" /> Searching…</div>}
-                                    {results.map((u: any) => (
+                                    {options.map(u => (
                                         <button
                                             key={u.id}
-                                            onClick={() => { setSelectedUser(u); setResults([]); setQuery(''); }}
+                                            type="button"
+                                            onClick={() => { setSelectedUsers(prev => [...prev, u]); setResults([]); setQuery(''); }}
                                             className="w-full text-left px-3 py-2 hover:bg-blue-50 transition-colors"
                                         >
                                             <p className="text-xs font-black text-slate-700">{u.username}</p>
@@ -189,6 +224,9 @@ function ConsultationModal({
                                 </div>
                             )}
                         </div>
+                    )}
+                    {multi && selectedUsers.length > 1 && (
+                        <p className="text-[11px] font-medium text-slate-500">Each person gets their own copy and responds to you separately.</p>
                     )}
                 </div>
 
@@ -202,13 +240,15 @@ function ConsultationModal({
                     />
                 </div>
 
+                <FileAttachField files={files} onChange={setFiles} disabled={isPending} progress={progress} />
+
                 <div className="flex gap-3 pt-1">
                     <button onClick={onClose} className="flex-1 py-2 text-xs font-black text-slate-500 border border-slate-200 rounded-xl hover:bg-slate-50 transition-colors">
                         Cancel
                     </button>
                     <button
                         onClick={submit}
-                        disabled={!selectedUser || isCommentEmpty(message) || isPending}
+                        disabled={selectedUsers.length === 0 || isCommentEmpty(message) || isPending}
                         className="flex-1 py-2 text-xs font-black text-white bg-[#0b2a5b] rounded-xl hover:bg-[#2d4a7a] disabled:opacity-40 transition-colors flex items-center justify-center gap-2"
                     >
                         {isPending ? <Loader2 size={13} className="animate-spin" /> : <SendHorizonal size={13} />}
@@ -217,6 +257,7 @@ function ConsultationModal({
                 </div>
             </div>
         </div>
+        </ModalPortal>
     );
 }
 
@@ -281,6 +322,7 @@ function ThreadNode({
 
                 {/* Message */}
                 <CommentContent value={node.message} className="text-[11px] font-medium text-slate-700 leading-relaxed" />
+                <MessageAttachments files={node.attachments ?? []} />
 
                 {/* Actions — only the direct recipient can act */}
                 {canAct && (

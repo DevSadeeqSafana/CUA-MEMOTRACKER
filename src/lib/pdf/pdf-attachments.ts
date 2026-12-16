@@ -31,7 +31,8 @@ const NAVY = rgb(11 / 255, 42 / 255, 91 / 255);
 const MUTED = rgb(79 / 255, 106 / 255, 143 / 255);
 const LIGHT = rgb(148 / 255, 163 / 255, 184 / 255);
 
-function allowedHosts(): Set<string> {
+/** Hosts our upload paths store files on (also used to validate attachment URLs). */
+export function allowedHosts(): Set<string> {
     const hosts = new Set<string>(['uploads.cosmopolitan.edu.ng']);
     for (const v of [process.env.UPLOAD_API_URL, process.env.NEXT_PUBLIC_UPLOAD_API_URL]) {
         try { if (v) hosts.add(new URL(v).host); } catch { /* ignore */ }

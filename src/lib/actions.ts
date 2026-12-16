@@ -11,6 +11,7 @@ import { redirect } from 'next/navigation';
 import { storeUploadedFile } from './file-upload';
 import { createUploadTicket } from './upload-ticket';
 import { resolveVendorId } from './vendor-data';
+import { allowedHosts as attachmentHosts } from './pdf/pdf-attachments';
 
 // Attachment already stored by the backend upload endpoint (see client-upload.ts).
 interface UploadedFile { url: string; name: string; size: number; type: string; }
@@ -1588,16 +1589,30 @@ export async function updateMemoRouting(
 // MEMO CONSULTATION / FORWARDING SYSTEM
 // ─────────────────────────────────────────────────────────────────────────────
 
+const MAX_CONSULTATION_RECIPIENTS = 20;
+
+async function insertConsultationFiles(conn: { execute: (sql: string, values: unknown[]) => Promise<unknown> }, consultationId: number, files: UploadedFile[], userId: number) {
+    for (const f of files) {
+        await conn.execute(
+            'INSERT INTO memo_consultation_attachments (consultation_id, file_url, file_name, file_size, mime_type, uploaded_by) VALUES (?, ?, ?, ?, ?, ?)',
+            [consultationId, f.url, f.name, f.size || null, f.type || null, userId]
+        );
+    }
+}
+
 /**
- * Forward a memo to someone for consultation/input.
+ * Forward a memo to one or more people for consultation/input.
+ * Each person gets their own consultation thread (one row each), so each can respond separately.
  * parentId = null means it's a fresh forward from an approver.
- * parentId = <id> means it's a response or sub-forward in an existing thread.
+ * parentId = <id> means it's a sub-forward in an existing thread.
+ * attachments: files already stored by uploadFilesDirect / uploadMemoReplyFiles.
  */
 export async function forwardMemoConsultation(
     memoId: number,
-    toUserId: number,
+    toUserIds: number | number[],
     message: string,
-    parentId: number | null = null
+    parentId: number | null = null,
+    attachments: UploadedFile[] = []
 ) {
     const session = await auth();
     if (!session?.user?.id) return { success: false, error: NOT_AUTHORIZED_MESSAGE };
@@ -1608,48 +1623,67 @@ export async function forwardMemoConsultation(
     message = sanitizeCommentHtml(message);
     if (message.length > 20000) return { success: false, error: 'This message is too long.' };
 
+    const recipients = [...new Set((Array.isArray(toUserIds) ? toUserIds : [toUserIds]).map(Number))]
+        .filter(n => Number.isInteger(n) && n > 0 && n !== fromUserId);
+    if (recipients.length === 0) return { success: false, error: 'Choose at least one person to forward the memo to.' };
+    if (recipients.length > MAX_CONSULTATION_RECIPIENTS) return { success: false, error: `You can forward to at most ${MAX_CONSULTATION_RECIPIENTS} people at once.` };
+
+    const files = cleanAttachmentList(attachments);
+    if (files === null) return { success: false, error: 'One of the attachments could not be read. Remove it and try again.' };
+    if (files.length > MAX_REPLY_ATTACHMENTS) return { success: false, error: `A message can carry at most ${MAX_REPLY_ATTACHMENTS} files.` };
+
     try {
-        const result = await query(
-            `INSERT INTO memo_consultations (memo_id, from_user_id, to_user_id, message, parent_id, type)
-             VALUES (?, ?, ?, ?, ?, 'Forward')`,
-            [memoId, fromUserId, toUserId, message, parentId]
-        ) as any;
-
-        const consultationId = result.insertId;
-
-        // Fetch memo title and sender name for notifications
-        const memoRows = await query(
-            `SELECT m.title, m.uuid, 
-                    COALESCE(CONCAT(hs.FirstName, ' ', IFNULL(CONCAT(hs.MiddleName, ' '), ''), hs.Surname), u.username) as sender_name 
-             FROM memos m 
-             JOIN memo_system_users u ON m.created_by = u.id 
-             LEFT JOIN hr_staff hs ON u.staff_id = hs.StaffID
-             WHERE m.id = ?`,
-            [memoId]
+        const active = await query(
+            `SELECT id FROM memo_system_users WHERE is_active = 1 AND id IN (${recipients.map(() => '?').join(',')})`,
+            recipients
         ) as any[];
+        if (active.length !== recipients.length) return { success: false, error: 'One of the people you chose is not an active user. Remove them and try again.' };
 
+        const consultationIds: number[] = [];
+        const connection = await pool.getConnection();
+        try {
+            await connection.beginTransaction();
+            for (const toUserId of recipients) {
+                const [result] = await connection.execute(
+                    `INSERT INTO memo_consultations (memo_id, from_user_id, to_user_id, message, parent_id, type)
+                     VALUES (?, ?, ?, ?, ?, 'Forward')`,
+                    [memoId, fromUserId, toUserId, message, parentId]
+                ) as any;
+                consultationIds.push(result.insertId);
+                await insertConsultationFiles(connection, result.insertId, files, fromUserId);
+            }
+            await connection.commit();
+        } catch (e) {
+            await connection.rollback();
+            throw e;
+        } finally {
+            connection.release();
+        }
+
+        const memoRows = await query('SELECT title FROM memos WHERE id = ?', [memoId]) as any[];
         if (memoRows.length > 0) {
-            const { title, sender_name } = memoRows[0];
-            await query(
-                'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-                [
-                    toUserId,
-                    memoId,
-                    `${session.user.name} has forwarded the memo "${title}" to you for your input. Please review and respond.`
-                ]
-            );
+            const fileNote = files.length > 0 ? ` (${files.length} attachment${files.length === 1 ? '' : 's'})` : '';
+            for (const toUserId of recipients) {
+                await query(
+                    'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
+                    [toUserId, memoId, `${session.user.name} has forwarded the memo "${memoRows[0].title}" to you for your input${fileNote}. Please review and respond.`]
+                );
+            }
         }
 
         await query(
             'INSERT INTO audit_logs (user_id, action, table_name, record_id, new_value) VALUES (?, ?, ?, ?, ?)',
-            [fromUserId, 'FORWARD_CONSULTATION', 'memo_consultations', consultationId,
-                JSON.stringify({ toUserId, parentId, preview: message.substring(0, 100) })]
+            [fromUserId, 'FORWARD_CONSULTATION', 'memo_consultations', consultationIds[0],
+                JSON.stringify({ toUserIds: recipients, consultationIds, parentId, attachments: files.map(f => f.name), preview: message.substring(0, 100) })]
         );
 
         revalidatePath(`/dashboard/memos/${memoId}`);
-        return { success: true, consultationId };
+        return { success: true, consultationId: consultationIds[0], consultationIds };
     } catch (error: any) {
         console.error('Forward consultation error:', error);
+        if (error?.code === 'ER_NO_SUCH_TABLE' && files.length > 0) {
+            return { success: false, error: 'Attachments on consultations are not enabled yet. Ask the administrator to run the latest migration.' };
+        }
         return { success: false, error: friendlyError(error, "We couldn't forward the memo. Please try again.") };
     }
 }
@@ -1662,7 +1696,8 @@ export async function respondToConsultation(
     memoId: number,
     parentId: number,
     toUserId: number,
-    message: string
+    message: string,
+    attachments: UploadedFile[] = []
 ) {
     const session = await auth();
     if (!session?.user?.id) return { success: false, error: NOT_AUTHORIZED_MESSAGE };
@@ -1673,12 +1708,28 @@ export async function respondToConsultation(
     message = sanitizeCommentHtml(message);
     if (message.length > 20000) return { success: false, error: 'This message is too long.' };
 
+    const files = cleanAttachmentList(attachments);
+    if (files === null) return { success: false, error: 'One of the attachments could not be read. Remove it and try again.' };
+    if (files.length > MAX_REPLY_ATTACHMENTS) return { success: false, error: `A message can carry at most ${MAX_REPLY_ATTACHMENTS} files.` };
+
     try {
-        const result = await query(
-            `INSERT INTO memo_consultations (memo_id, from_user_id, to_user_id, message, parent_id, type)
-             VALUES (?, ?, ?, ?, ?, 'Response')`,
-            [memoId, fromUserId, toUserId, message, parentId]
-        ) as any;
+        const connection = await pool.getConnection();
+        let result: any;
+        try {
+            await connection.beginTransaction();
+            [result] = await connection.execute(
+                `INSERT INTO memo_consultations (memo_id, from_user_id, to_user_id, message, parent_id, type)
+                 VALUES (?, ?, ?, ?, ?, 'Response')`,
+                [memoId, fromUserId, toUserId, message, parentId]
+            ) as any;
+            await insertConsultationFiles(connection, result.insertId, files, fromUserId);
+            await connection.commit();
+        } catch (e) {
+            await connection.rollback();
+            throw e;
+        } finally {
+            connection.release();
+        }
 
         const memoRows = await query('SELECT title FROM memos WHERE id = ?', [memoId]) as any[];
         if (memoRows.length > 0) {
@@ -1719,7 +1770,28 @@ export async function getConsultations(memoId: number) {
              ORDER BY mc.created_at ASC`,
             [memoId]
         ) as any[];
-        return rows;
+        if (rows.length === 0) return rows;
+
+        let files: any[] = [];
+        try {
+            const ids = rows.map(r => r.id);
+            files = await query(
+                `SELECT id, consultation_id, file_url, file_name, file_size, mime_type
+                 FROM memo_consultation_attachments
+                 WHERE consultation_id IN (${ids.map(() => '?').join(',')})
+                 ORDER BY id ASC`,
+                ids
+            ) as any[];
+        } catch (error: any) {
+            // Attachments table not migrated yet: show the messages without files
+            if (error?.code !== 'ER_NO_SUCH_TABLE') throw error;
+        }
+        return rows.map(r => ({
+            ...r,
+            attachments: files
+                .filter(f => f.consultation_id === r.id)
+                .map(f => ({ id: f.id, url: f.file_url, name: f.file_name, size: Number(f.file_size) || 0, type: f.mime_type || '' })),
+        }));
     } catch (error: any) {
         console.error('Get consultations error:', error);
         return [];
@@ -1738,6 +1810,16 @@ export async function getConsultations(memoId: number) {
 
 const MAX_REPLY_HTML_LENGTH = 20000;
 const MAX_REPLY_RECIPIENTS = 50;
+const MAX_REPLY_ATTACHMENTS = 10;
+const MAX_REPLY_ATTACHMENT_BYTES = 50 * 1024 * 1024;
+
+export interface MemoReplyAttachment {
+    id: number;
+    url: string;
+    name: string;
+    size: number;
+    type: string;
+}
 
 export type ReplyRecipientType = 'To' | 'CC' | 'BCC';
 
@@ -1756,6 +1838,7 @@ export interface MemoReplyMessage {
     message: string;
     created_at: string;
     recipients: MemoReplyRecipient[];
+    attachments: MemoReplyAttachment[];
     /** true when the viewer received this reply and has not opened the memo since */
     unread: boolean;
 }
@@ -1769,6 +1852,64 @@ export interface PostMemoReplyInput {
     parentId?: number | null;
     /** 'forward' only changes the wording of notifications and the audit log */
     mode?: 'reply' | 'forward';
+    /** new files, already stored by uploadFilesDirect or uploadMemoReplyFiles */
+    attachments?: UploadedFile[];
+    /** attachments of the parent reply to pass on (forwarding) */
+    keepAttachmentIds?: number[];
+}
+
+/** Is this a file our own upload paths produced (upload server host, or /uploads/ on this server)? */
+function isOwnUploadUrl(url: string) {
+    if (url.startsWith('/uploads/') && !url.includes('..')) return true;
+    try {
+        const u = new URL(url);
+        return (u.protocol === 'https:' || u.protocol === 'http:') && attachmentHosts().has(u.host.toLowerCase());
+    } catch {
+        return false;
+    }
+}
+
+/** Checks attachment metadata sent by the browser; null when any entry is not acceptable. */
+function cleanAttachmentList(list: unknown): UploadedFile[] | null {
+    if (list == null) return [];
+    if (!Array.isArray(list)) return null;
+    const out: UploadedFile[] = [];
+    for (const f of list) {
+        if (!f || typeof f.url !== 'string' || typeof f.name !== 'string') return null;
+        if (!isOwnUploadUrl(f.url)) return null;
+        const size = Number(f.size) || 0;
+        if (size < 0 || size > MAX_REPLY_ATTACHMENT_BYTES) return null;
+        out.push({ url: f.url.slice(0, 500), name: f.name.slice(0, 255) || 'file', size, type: typeof f.type === 'string' ? f.type.slice(0, 120) : '' });
+    }
+    return out;
+}
+
+/**
+ * Stores reply attachments on the server when direct upload is not configured
+ * (the browser then sends the files here instead of to the upload server).
+ */
+export async function uploadMemoReplyFiles(memoId: number, data: FormData) {
+    const session = await auth();
+    if (!session?.user?.id) return { success: false as const, error: NOT_AUTHORIZED_MESSAGE };
+    const userId = parseInt(session.user.id);
+    const files = (data.getAll('files') as File[]).filter(f => f && typeof f !== 'string' && f.size > 0);
+    if (files.length === 0) return { success: true as const, files: [] as UploadedFile[] };
+    if (files.length > MAX_REPLY_ATTACHMENTS) return { success: false as const, error: `A reply can carry at most ${MAX_REPLY_ATTACHMENTS} files.` };
+    const big = files.find(f => f.size > MAX_REPLY_ATTACHMENT_BYTES);
+    if (big) return { success: false as const, error: `"${big.name}" is too large. Attachments must be under 50 MB.` };
+    try {
+        if (!(await isMemoParticipant(memoId, userId))) {
+            return { success: false as const, error: 'Only people involved in this memo can reply to it.' };
+        }
+        const stored: UploadedFile[] = [];
+        for (const file of files) {
+            stored.push({ url: await storeUploadedFile(file, `reply-${memoId}`), name: file.name, size: file.size, type: file.type });
+        }
+        return { success: true as const, files: stored };
+    } catch (error) {
+        console.error('uploadMemoReplyFiles error:', error);
+        return { success: false as const, error: friendlyError(error, "We couldn't upload the files. Please try again.") };
+    }
 }
 
 /** Is the user part of this memo's workflow (and therefore allowed to reply)? */
@@ -1836,6 +1977,19 @@ export async function getMemoReplies(memoId: number): Promise<MemoReplyMessage[]
             ORDER BY FIELD(rr.recipient_type, 'To', 'CC', 'BCC'), name ASC
         `, ids) as any[];
 
+        let files: any[] = [];
+        try {
+            files = await query(`
+                SELECT id, reply_id, file_url, file_name, file_size, mime_type
+                FROM memo_reply_attachments
+                WHERE reply_id IN (${ids.map(() => '?').join(',')})
+                ORDER BY id ASC
+            `, ids) as any[];
+        } catch (error: any) {
+            // Attachments table not migrated yet: show the replies without files
+            if (error?.code !== 'ER_NO_SUCH_TABLE') throw error;
+        }
+
         return replies.map(r => ({
             id: r.id,
             parent_id: r.parent_id ?? null,
@@ -1849,6 +2003,9 @@ export async function getMemoReplies(memoId: number): Promise<MemoReplyMessage[]
                 // BCC stays hidden from everyone except the author and the BCC'd person
                 .filter(x => x.recipient_type !== 'BCC' || r.author_id === userId || x.user_id === userId)
                 .map(x => ({ user_id: x.user_id, name: x.name, department: x.department, type: x.recipient_type })),
+            attachments: files
+                .filter(f => f.reply_id === r.id)
+                .map(f => ({ id: f.id, url: f.file_url, name: f.file_name, size: Number(f.file_size) || 0, type: f.mime_type || '' })),
         }));
     } catch (error: any) {
         // Tables not migrated yet: behave as "no replies" instead of breaking the memo page
@@ -1880,7 +2037,9 @@ export async function postMemoReply(memoId: number, input: PostMemoReplyInput) {
 
     const message = input?.message ?? '';
     const html = isCommentEmpty(message) ? '' : sanitizeCommentHtml(message);
-    if (!html) return { success: false, error: 'Write a reply before sending.' };
+    const hasFiles = (Array.isArray(input?.attachments) && input.attachments.length > 0)
+        || (Array.isArray(input?.keepAttachmentIds) && input.keepAttachmentIds.length > 0);
+    if (!html && !hasFiles) return { success: false, error: 'Write a reply or attach a file before sending.' };
     if (html.length > MAX_REPLY_HTML_LENGTH) return { success: false, error: 'This reply is too long.' };
 
     // One entry per person: To wins over CC, CC over BCC. You never send to yourself.
@@ -1894,6 +2053,14 @@ export async function postMemoReply(memoId: number, input: PostMemoReplyInput) {
 
     const mode = input.mode === 'forward' ? 'forward' : 'reply';
     const parentId = input.parentId ? Number(input.parentId) : null;
+
+    const newFiles = cleanAttachmentList(input.attachments);
+    if (newFiles === null) return { success: false, error: 'One of the attachments could not be read. Remove it and try again.' };
+    const keepIds = Array.isArray(input.keepAttachmentIds)
+        ? [...new Set(input.keepAttachmentIds.map(Number).filter(n => Number.isInteger(n) && n > 0))]
+        : [];
+    if (keepIds.length > 0 && parentId === null) return { success: false, error: 'Only attachments of the message being forwarded can be passed on.' };
+    if (newFiles.length + keepIds.length > MAX_REPLY_ATTACHMENTS) return { success: false, error: `A reply can carry at most ${MAX_REPLY_ATTACHMENTS} files.` };
 
     try {
         const memoRows = await query('SELECT id, uuid, title, status FROM memos WHERE id = ?', [memoId]) as any[];
@@ -1913,6 +2080,17 @@ export async function postMemoReply(memoId: number, input: PostMemoReplyInput) {
                 WHERE mr.id = ? AND mr.memo_id = ? AND (mr.author_id = ? OR rr.user_id IS NOT NULL)
             `, [userId, parentId, memoId, userId]) as any[];
             if (parent.length === 0) return { success: false, error: 'The message you are replying to was not found.' };
+        }
+
+        // Files passed on from the parent reply (which the user can see, checked above)
+        let keptFiles: any[] = [];
+        if (keepIds.length > 0) {
+            keptFiles = await query(`
+                SELECT file_url, file_name, file_size, mime_type, uploaded_by
+                FROM memo_reply_attachments
+                WHERE reply_id = ? AND id IN (${keepIds.map(() => '?').join(',')})
+            `, [parentId, ...keepIds]) as any[];
+            if (keptFiles.length !== keepIds.length) return { success: false, error: 'One of the forwarded attachments was not found.' };
         }
 
         const recipientIds = [...typeByUser.keys()];
@@ -1939,6 +2117,18 @@ export async function postMemoReply(memoId: number, input: PostMemoReplyInput) {
                     [replyId, id, type]
                 );
             }
+            for (const f of keptFiles) {
+                await connection.execute(
+                    'INSERT INTO memo_reply_attachments (reply_id, file_url, file_name, file_size, mime_type, uploaded_by) VALUES (?, ?, ?, ?, ?, ?)',
+                    [replyId, f.file_url, f.file_name, f.file_size, f.mime_type, f.uploaded_by]
+                );
+            }
+            for (const f of newFiles) {
+                await connection.execute(
+                    'INSERT INTO memo_reply_attachments (reply_id, file_url, file_name, file_size, mime_type, uploaded_by) VALUES (?, ?, ?, ?, ?, ?)',
+                    [replyId, f.url, f.name, f.size || null, f.type || null, userId]
+                );
+            }
             await connection.commit();
         } catch (e) {
             await connection.rollback();
@@ -1949,10 +2139,12 @@ export async function postMemoReply(memoId: number, input: PostMemoReplyInput) {
 
         const authorName = await getUserFullName(userId);
         const verb = mode === 'forward' ? 'forwarded a reply on' : 'replied on';
+        const fileCount = newFiles.length + keptFiles.length;
+        const fileNote = fileCount > 0 ? ` (${fileCount} attachment${fileCount === 1 ? '' : 's'})` : '';
         for (const id of recipientIds) {
             await query(
                 'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-                [id, memoId, `${authorName} ${verb} the memo "${memo.title}" and included you.`]
+                [id, memoId, `${authorName} ${verb} the memo "${memo.title}" and included you.${fileNote}`]
             );
         }
 
@@ -1961,7 +2153,8 @@ export async function postMemoReply(memoId: number, input: PostMemoReplyInput) {
             'INSERT INTO audit_logs (user_id, action, table_name, record_id, new_value) VALUES (?, ?, ?, ?, ?)',
             [userId, mode === 'forward' ? 'FORWARD_MEMO_REPLY' : 'MEMO_REPLY', 'memo_replies', replyId,
                 // BCC names are left out of the audit trail on purpose; only the count is kept
-                JSON.stringify({ memoId, parentId, to: namesOf('To'), cc: namesOf('CC'), bccCount: namesOf('BCC').length })]
+                JSON.stringify({ memoId, parentId, to: namesOf('To'), cc: namesOf('CC'), bccCount: namesOf('BCC').length,
+                    attachments: [...keptFiles.map(f => f.file_name), ...newFiles.map(f => f.name)] })]
         );
 
         revalidatePath(`/dashboard/memos/${memo.uuid}`);
