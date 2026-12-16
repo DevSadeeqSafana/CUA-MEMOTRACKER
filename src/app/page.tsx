@@ -1,63 +1,11 @@
 'use client';
 
-import { useState } from 'react';
 import { signIn } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
-import { ArrowRight, CircleHelp, Lock, MessageSquareText, ShieldCheck, Users, Wrench } from 'lucide-react';
+import { ArrowRight, CircleHelp, Lock, MessageSquareText, ShieldCheck, Users } from 'lucide-react';
 import toast from 'react-hot-toast';
 import Image from 'next/image';
 import { useGoogleLogin, useGoogleOAuth } from '@react-oauth/google';
-import { DEV_LOGIN_PROVIDER, devLoginEnabled } from '@/lib/dev-login';
-
-/** Development only: sign in as any active user by email (see src/lib/dev-login.ts). */
-function DevLoginForm() {
-  const router = useRouter();
-  const [email, setEmail] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    try {
-      const result = await signIn(DEV_LOGIN_PROVIDER, { email: email.trim(), redirect: false });
-      if (result?.error) {
-        toast.error('No active memo account uses that email.');
-      } else {
-        toast.success(`Signed in as ${email.trim()}`);
-        router.push('/dashboard');
-        router.refresh();
-      }
-    } catch {
-      toast.error('Development login failed.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <form onSubmit={submit} className="mt-6 rounded-xl border-2 border-dashed border-amber-400 bg-amber-50 p-4 text-[#0b2a5b]">
-      <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-[0.15em] text-amber-800">
-        <Wrench size={14} /> Development login
-      </p>
-      <p className="mt-1 text-xs text-amber-900/80">Local testing only. Sign in as any active user by email, without Google. Not available in production.</p>
-      <div className="mt-3 flex gap-2">
-        <input
-          type="email"
-          required
-          autoComplete="off"
-          value={email}
-          onChange={e => setEmail(e.target.value)}
-          placeholder="name@cosmopolitan.edu.ng"
-          aria-label="Email address to sign in as"
-          className="min-w-0 flex-1 rounded-lg border border-amber-300 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-400/50"
-        />
-        <button type="submit" disabled={busy} className="shrink-0 rounded-lg bg-[#0b2a5b] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1a5aa6] disabled:opacity-60">
-          {busy ? 'Signing in…' : 'Login'}
-        </button>
-      </div>
-    </form>
-  );
-}
 
 function GoogleMark() {
   return (
@@ -234,8 +182,6 @@ export default function LoginPage() {
                   <ArrowRight size={22} className="text-[#0b2a5b] transition-transform group-hover:translate-x-1" />
                 </span>
               </button>
-
-              {devLoginEnabled() && <DevLoginForm />}
 
               {/* Mobile: translucent tile with a divider; desktop: row under a rule */}
               <div className="mt-4 lg:mt-9 flex items-center gap-4 lg:gap-5 max-lg:rounded-xl max-lg:border max-lg:border-white/15 max-lg:bg-white/5 max-lg:px-5 max-lg:py-4 lg:border-t lg:border-slate-200 lg:pt-7">
