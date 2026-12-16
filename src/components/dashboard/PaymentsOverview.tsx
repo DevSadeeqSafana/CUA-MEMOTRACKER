@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { ArrowRight, Building2, CheckCircle2, FileText, Landmark, Wallet } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { MobileCard, MobileCardList } from '@/components/ui/MobileCard';
 import type { FinanceObligation, FinanceReport, FinanceVendorRow } from '@/lib/finance-report';
 
 const formatNGN = (v: number) => `₦${v.toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -80,7 +81,8 @@ export default function PaymentsOverview({ scope, kpis, obligations, vendors }: 
                     {obligations.length === 0 ? (
                         <p className="px-5 pb-5 text-xs font-medium text-slate-400">Nothing is outstanding.</p>
                     ) : (
-                        <div className="overflow-x-auto">
+                        <>
+                        <div className="hidden lg:block print:block overflow-x-auto">
                             <table className="w-full text-left">
                                 <thead className="bg-slate-50/60">
                                     <tr>
@@ -95,7 +97,7 @@ export default function PaymentsOverview({ scope, kpis, obligations, vendors }: 
                                     {obligations.map(o => (
                                         <tr key={o.processingId}>
                                             <td className={cn(td, 'whitespace-normal min-w-[12rem]')}>
-                                                <Link href={`/dashboard/memos/${o.uuid}`} className="text-[#0b2a5b] hover:underline line-clamp-1">{o.title}</Link>
+                                                <Link href={`/dashboard/memos/${o.uuid}`} title={o.title} className="text-[#0b2a5b] hover:underline line-clamp-2">{o.title}</Link>
                                                 <span className="text-[10px] font-semibold text-slate-400">{o.status}</span>
                                             </td>
                                             <td className={cn(td, 'whitespace-normal text-slate-500 min-w-[8rem]')}>{o.payee || '—'}</td>
@@ -107,6 +109,22 @@ export default function PaymentsOverview({ scope, kpis, obligations, vendors }: 
                                 </tbody>
                             </table>
                         </div>
+                        <MobileCardList className="border-t border-slate-100">
+                            {obligations.map(o => (
+                                <MobileCard
+                                    key={o.processingId}
+                                    href={`/dashboard/memos/${o.uuid}`}
+                                    title={o.title}
+                                    subtitle={<>{o.status}{o.payee ? ` · ${o.payee}` : ''}</>}
+                                    fields={[
+                                        { label: 'Invoice', value: formatNGN(o.expected) },
+                                        { label: 'Paid', value: formatNGN(o.paid), tone: 'paid', numeric: true },
+                                        { label: 'Balance', value: formatNGN(o.balance), tone: 'balance' },
+                                    ]}
+                                />
+                            ))}
+                        </MobileCardList>
+                        </>
                     )}
                 </div>
 

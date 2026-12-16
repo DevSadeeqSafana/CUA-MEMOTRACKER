@@ -11,8 +11,18 @@ import {
     AlertCircle,
     CheckCircle2
 } from 'lucide-react';
+import Link from 'next/link';
 import { cn, formatDate } from '@/lib/utils';
+import { MobileCard, MobileCardList } from '@/components/ui/MobileCard';
 import ExportButton from '@/components/reports/ExportButton';
+
+const statusClass = (status: string) => cn(
+    "text-[10px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-full border whitespace-nowrap",
+    status === 'Draft' && "bg-muted border-border text-muted-foreground",
+    status === 'Line Manager Review' && "bg-amber-50 border-amber-200 text-amber-700",
+    status === 'Reviewer Approval' && "bg-blue-50 border-blue-200 text-blue-700",
+    status === 'Distributed' && "bg-emerald-50 border-emerald-200 text-emerald-700",
+);
 
 export default async function ReportsPage() {
     const session = await auth();
@@ -44,7 +54,7 @@ export default async function ReportsPage() {
 
     // Lifecycle analytics
     const memoList = await query(
-        `SELECT m.id, m.reference_number, m.title, m.status, m.department, m.created_at, 
+        `SELECT m.id, m.uuid, m.reference_number, m.title, m.status, m.department, m.created_at, 
                 COALESCE(CONCAT(hs.FirstName, ' ', IFNULL(CONCAT(hs.MiddleName, ' '), ''), hs.Surname), u.username) as creator_name
          FROM memos m
          JOIN memo_system_users u ON m.created_by = u.id
@@ -110,7 +120,7 @@ export default async function ReportsPage() {
                     <h2 className="text-lg font-bold">Memo Lifecycle Distribution</h2>
                     <ExportButton data={memoList} />
                 </div>
-                <div className="overflow-x-auto">
+                <div className="hidden lg:block print:block overflow-x-auto">
                     <table className="w-full text-left border-collapse">
                         <thead>
                             <tr className="bg-muted/10">
@@ -126,7 +136,9 @@ export default async function ReportsPage() {
                             {memoList.map((memo) => (
                                 <tr key={memo.id} className="hover:bg-muted/5 transition-colors">
                                     <td className="px-6 py-4 text-xs font-mono font-medium">{memo.reference_number}</td>
-                                    <td className="px-6 py-4 text-sm font-bold text-foreground max-w-xs truncate">{memo.title}</td>
+                                    <td className="px-6 py-4 text-sm font-bold text-foreground max-w-xs">
+                                        <Link href={`/dashboard/memos/${memo.uuid}`} title={memo.title} className="line-clamp-2 hover:text-[#1a5aa6] hover:underline">{memo.title}</Link>
+                                    </td>
                                     <td className="px-6 py-4 text-xs font-medium">{memo.creator_name}</td>
                                     <td className="px-6 py-4 text-xs">
                                         <span className="px-2 py-1 bg-muted rounded text-muted-foreground font-semibold">
@@ -134,13 +146,7 @@ export default async function ReportsPage() {
                                         </span>
                                     </td>
                                     <td className="px-6 py-4">
-                                        <span className={cn(
-                                            "text-[10px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-full border",
-                                            memo.status === 'Draft' && "bg-muted border-border text-muted-foreground",
-                                            memo.status === 'Line Manager Review' && "bg-amber-50 border-amber-200 text-amber-700",
-                                            memo.status === 'Reviewer Approval' && "bg-blue-50 border-blue-200 text-blue-700",
-                                            memo.status === 'Distributed' && "bg-emerald-50 border-emerald-200 text-emerald-700",
-                                        )}>
+                                        <span className={statusClass(memo.status)}>
                                             {memo.status}
                                         </span>
                                     </td>
@@ -152,8 +158,21 @@ export default async function ReportsPage() {
                         </tbody>
                     </table>
                 </div>
+                <MobileCardList>
+                    {memoList.map((memo) => (
+                        <MobileCard
+                            key={memo.id}
+                            href={`/dashboard/memos/${memo.uuid}`}
+                            eyebrow={memo.reference_number}
+                            title={memo.title}
+                            subtitle={<>{memo.creator_name}{memo.department ? ` · ${memo.department}` : ''}</>}
+                            badge={<span className={statusClass(memo.status)}>{memo.status}</span>}
+                            fields={[{ label: 'Created', value: formatDate(memo.created_at), tone: 'muted' }]}
+                        />
+                    ))}
+                </MobileCardList>
                 {memoList.length === 0 && (
-                    <div className="p-20 text-center italic text-muted-foreground text-sm">
+                    <div className="p-10 sm:p-20 text-center italic text-muted-foreground text-sm">
                         No memos found in the system.
                     </div>
                 )}

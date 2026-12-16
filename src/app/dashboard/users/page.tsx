@@ -127,7 +127,7 @@ export default async function UserManagementPage({
 
             {/* Table Interface */}
             <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden text-slate-900">
-                <div className="overflow-x-auto">
+                <div className="hidden xl:block overflow-x-auto">
                     <table className="w-full text-left border-collapse min-w-[1200px]">
                         <thead>
                             <tr>
@@ -146,6 +146,13 @@ export default async function UserManagementPage({
                         </tbody>
                     </table>
                 </div>
+
+                {/* Phones, tablets and small laptops: one card per user */}
+                <ul className="xl:hidden space-y-3 bg-slate-100/80 p-3">
+                    {formattedUsers.map((user) => (
+                        <UserRow key={user.id} user={user} managers={managers} variant="card" />
+                    ))}
+                </ul>
                 
                 {/* Pagination */}
                 <Pagination totalPages={totalPages} currentPage={page} />

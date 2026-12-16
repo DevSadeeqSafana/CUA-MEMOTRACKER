@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { auth } from '@/auth';
 import { AlertCircle, Landmark, Wallet, CheckCircle2, Clock, Receipt, Hourglass, Filter, FileDown, FileSpreadsheet, FileText } from 'lucide-react';
 import { cn, formatDate } from '@/lib/utils';
+import { MobileCard, MobileCardList } from '@/components/ui/MobileCard';
 import { canViewFinanceReports, FINANCE_STATUSES, type FinanceBreakdownRow } from '@/lib/finance-report';
 import { getExpenseReport, getActiveSemester, expenseReportQuery, todayLagos, lagosDay } from '@/lib/expense-report';
 
@@ -381,7 +382,7 @@ export default async function FinanceReportsPage({
                                 </tfoot>
                             </table>
                         </div>
-                        <div className="overflow-x-auto">
+                        <div className="hidden lg:block print:block overflow-x-auto">
                             <table className="w-full text-left">
                                 <thead className="bg-slate-50/60">
                                     <tr>
@@ -424,6 +425,44 @@ export default async function FinanceReportsPage({
                                 ))}
                             </table>
                         </div>
+                        {/* Phones and tablets: a heading per category, then one card per memo */}
+                        <div className="lg:hidden print:hidden">
+                            {expense.groups.map(g => (
+                                <section key={g.category} className="border-t border-slate-200">
+                                    <div className="flex items-baseline justify-between gap-3 bg-[#f3f5f9] px-4 py-2.5">
+                                        <p className="min-w-0 text-xs font-black text-[#0b2a5b] break-words">
+                                            {g.category} <span className="ml-1 text-[10px] font-semibold text-slate-400">{g.lines.length} memo(s)</span>
+                                        </p>
+                                        <p className="shrink-0 text-xs font-black text-slate-700">{formatNGN(g.amount)}</p>
+                                    </div>
+                                    <MobileCardList>
+                                        {g.lines.map(l => (
+                                            <MobileCard
+                                                key={l.processingId}
+                                                href={`/dashboard/memos/${l.uuid}`}
+                                                eyebrow={l.reference || undefined}
+                                                title={l.title}
+                                                subtitle={<>{l.initiatedBy}{l.department ? ` · ${l.department}` : ''}</>}
+                                                badge={<span className={statusBadge(l.status)}>{l.status}</span>}
+                                                fields={[
+                                                    { label: 'Amount', value: formatNGN(l.amount) },
+                                                    { label: 'Paid', value: formatNGN(l.paid), tone: 'paid', numeric: true },
+                                                    { label: 'Date', value: formatDate(`${lagosDay(l.date)}T12:00:00`), tone: 'muted' },
+                                                ]}
+                                            />
+                                        ))}
+                                        <MobileCard
+                                            highlight
+                                            title={`Total: ${g.category}`}
+                                            fields={[
+                                                { label: 'Amount', value: formatNGN(g.amount), tone: 'strong' },
+                                                { label: 'Paid', value: formatNGN(g.paid), tone: 'paid', numeric: true },
+                                            ]}
+                                        />
+                                    </MobileCardList>
+                                </section>
+                            ))}
+                        </div>
                     </>
                 )}
             </SectionCard>
@@ -455,7 +494,8 @@ export default async function FinanceReportsPage({
                 {report.topOutstanding.length === 0 ? (
                     <p className="px-5 py-8 text-center text-xs text-slate-400 font-medium">Nothing is outstanding for these filters.</p>
                 ) : (
-                    <div className="overflow-x-auto">
+                    <>
+                    <div className="hidden lg:block print:block overflow-x-auto">
                         <table className="w-full text-left">
                             <thead className="bg-slate-50/60">
                                 <tr>
@@ -493,6 +533,26 @@ export default async function FinanceReportsPage({
                             </tbody>
                         </table>
                     </div>
+                    <MobileCardList>
+                        {report.topOutstanding.map(o => (
+                            <MobileCard
+                                key={o.processingId}
+                                href={`/dashboard/memos/${o.uuid}`}
+                                eyebrow={o.reference || undefined}
+                                title={o.title}
+                                subtitle={<>{o.initiatedBy}{o.department ? ` · ${o.department}` : ''}</>}
+                                badge={<span className={statusBadge(o.status)}>{o.status}</span>}
+                                fields={[
+                                    { label: 'Balance', value: formatNGN(o.balance), tone: 'balance' },
+                                    { label: 'In queue', value: `${o.daysSinceRouted} days`, tone: o.daysSinceRouted > 30 ? 'danger' : 'muted', numeric: true },
+                                    { label: 'Expected', value: formatNGN(o.expected) },
+                                    { label: 'Paid', value: formatNGN(o.paid), tone: 'paid', numeric: true },
+                                    { label: 'Payee', value: o.payee || 'Not set', tone: o.payee ? 'default' : 'muted', wide: true },
+                                ]}
+                            />
+                        ))}
+                    </MobileCardList>
+                    </>
                 )}
             </SectionCard>
 
@@ -501,7 +561,8 @@ export default async function FinanceReportsPage({
                 {report.recentPayments.length === 0 ? (
                     <p className="px-5 py-8 text-center text-xs text-slate-400 font-medium">No payments have been recorded yet.</p>
                 ) : (
-                    <div className="overflow-x-auto">
+                    <>
+                    <div className="hidden lg:block print:block overflow-x-auto">
                         <table className="w-full text-left">
                             <thead className="bg-slate-50/60">
                                 <tr>
@@ -530,6 +591,24 @@ export default async function FinanceReportsPage({
                             </tbody>
                         </table>
                     </div>
+                    <MobileCardList>
+                        {report.recentPayments.map(p => (
+                            <MobileCard
+                                key={p.id}
+                                href={`/dashboard/memos/${p.uuid}`}
+                                eyebrow={p.reference || undefined}
+                                title={p.title}
+                                subtitle={p.payee ? `Paid to ${p.payee}` : undefined}
+                                badge={<span className="font-mono text-[11px] font-bold text-slate-700 bg-slate-100 border border-slate-200 rounded-md px-2 py-0.5 whitespace-nowrap">{p.voucher}</span>}
+                                fields={[
+                                    { label: 'Amount', value: formatNGN(p.amount), tone: 'paid' },
+                                    { label: 'Date', value: formatDate(p.paidAt), numeric: true },
+                                    ...(p.note ? [{ label: 'Note', value: p.note, wide: true, tone: 'muted' as const }] : []),
+                                ]}
+                            />
+                        ))}
+                    </MobileCardList>
+                    </>
                 )}
             </SectionCard>
         </div>

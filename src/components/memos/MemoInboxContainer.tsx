@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
     Star,
@@ -9,30 +9,21 @@ import {
     FileText,
     AlertCircle,
     Search,
-    Paperclip,
     Wallet,
     Clock,
-    ArrowRight,
-    ChevronRight,
     CheckCircle2,
-    Trash2,
     ShieldCheck,
-    Tag,
-    ChevronLeft,
-    Check,
-    MessageSquare,
-    Sparkles,
     Filter,
-    CheckSquare,
-    Pencil,
     Landmark
 } from 'lucide-react';
-import { memoPreview } from '@/lib/memo-preview';
 import { saveMemoList } from '@/lib/memo-pager';
-import { cn, formatDate } from '@/lib/utils';
+import { cn } from '@/lib/utils';
 import { deleteDraftMemo } from '@/lib/actions';
 import toast from 'react-hot-toast';
 import ConfirmationModal from '@/components/ui/ConfirmationModal';
+import MemoCardList from '@/components/memos/inbox/MemoCard';
+import MemoTable from '@/components/memos/inbox/MemoTable';
+import type { InboxMemo } from '@/components/memos/inbox/MemoStatusBadges';
 
 const FOLDER_TITLES: Record<string, string> = {
     inbox: 'Inbox',
@@ -188,10 +179,19 @@ export default function MemoInboxContainer({ memos, initialFolder = 'inbox', isA
         return counts;
     }, [memos, isAccountant]);
 
+    const listProps = {
+        memos: filteredMemos,
+        isDrafts: folder === 'drafts',
+        isStarred: (memo: InboxMemo) => memo.priority === 'High' || starredIds.has(memo.id),
+        onToggleStar: toggleStar,
+        onOpen: (memo: InboxMemo) => openMemo(memoHref(memo)),
+        onDeleteDraft: (id: number) => setDeleteDraftId(id),
+    };
+
     return (
         <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden flex flex-col font-sans h-full min-h-[600px] animate-in fade-in duration-500">
             {/* Topbar: Title, Stats, Search */}
-            <div className="p-5 md:p-6 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-50/50">
+            <div className="p-4 md:p-6 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-50/50">
                 <div className="space-y-1">
                     <div className="flex items-center gap-3.5">
                         <div className="w-10 h-10 bg-[#0b2a5b] text-white flex items-center justify-center font-bold shrink-0 rounded-full ring-2 ring-[#e3ac3a]/70 ring-offset-2">
@@ -234,7 +234,7 @@ export default function MemoInboxContainer({ memos, initialFolder = 'inbox', isA
                 <button
                     onClick={() => setTab('all')}
                     className={cn(
-                        "flex items-center gap-3 px-6 py-4.5 border-b-2 font-black text-xs uppercase tracking-widest transition-all shrink-0 relative",
+                        "flex items-center gap-2 sm:gap-3 px-4 sm:px-6 py-3.5 sm:py-4.5 border-b-2 font-black text-xs uppercase tracking-widest transition-all shrink-0 relative",
                         tab === 'all'
                             ? "border-blue-600 text-blue-600 bg-blue-50/20"
                             : "border-transparent text-slate-400 hover:text-slate-600"
@@ -248,7 +248,7 @@ export default function MemoInboxContainer({ memos, initialFolder = 'inbox', isA
                 <button
                     onClick={() => setTab('primary')}
                     className={cn(
-                        "flex items-center gap-3 px-6 py-4.5 border-b-2 font-black text-xs uppercase tracking-widest transition-all shrink-0 relative",
+                        "flex items-center gap-2 sm:gap-3 px-4 sm:px-6 py-3.5 sm:py-4.5 border-b-2 font-black text-xs uppercase tracking-widest transition-all shrink-0 relative",
                         tab === 'primary'
                             ? "border-blue-500 text-blue-600 bg-blue-50/10"
                             : "border-transparent text-slate-400 hover:text-slate-600"
@@ -267,7 +267,7 @@ export default function MemoInboxContainer({ memos, initialFolder = 'inbox', isA
                 <button
                     onClick={() => setTab('budget')}
                     className={cn(
-                        "flex items-center gap-3 px-6 py-4.5 border-b-2 font-black text-xs uppercase tracking-widest transition-all shrink-0 relative",
+                        "flex items-center gap-2 sm:gap-3 px-4 sm:px-6 py-3.5 sm:py-4.5 border-b-2 font-black text-xs uppercase tracking-widest transition-all shrink-0 relative",
                         tab === 'budget'
                             ? "border-emerald-500 text-emerald-700 bg-emerald-50/10"
                             : "border-transparent text-slate-400 hover:text-slate-600"
@@ -286,7 +286,7 @@ export default function MemoInboxContainer({ memos, initialFolder = 'inbox', isA
                     <button
                         onClick={() => setTab('accountant')}
                         className={cn(
-                            "flex items-center gap-3 px-6 py-4.5 border-b-2 font-black text-xs uppercase tracking-widest transition-all shrink-0 relative",
+                            "flex items-center gap-2 sm:gap-3 px-4 sm:px-6 py-3.5 sm:py-4.5 border-b-2 font-black text-xs uppercase tracking-widest transition-all shrink-0 relative",
                             tab === 'accountant'
                                 ? "border-emerald-500 text-emerald-700 bg-emerald-50/10"
                                 : "border-transparent text-slate-400 hover:text-slate-600"
@@ -306,7 +306,7 @@ export default function MemoInboxContainer({ memos, initialFolder = 'inbox', isA
                 <button
                     onClick={() => setTab('actions')}
                     className={cn(
-                        "flex items-center gap-3 px-6 py-4.5 border-b-2 font-black text-xs uppercase tracking-widest transition-all shrink-0 relative",
+                        "flex items-center gap-2 sm:gap-3 px-4 sm:px-6 py-3.5 sm:py-4.5 border-b-2 font-black text-xs uppercase tracking-widest transition-all shrink-0 relative",
                         tab === 'actions'
                             ? "border-amber-500 text-amber-700 bg-amber-50/10"
                             : "border-transparent text-slate-400 hover:text-slate-600"
@@ -325,7 +325,7 @@ export default function MemoInboxContainer({ memos, initialFolder = 'inbox', isA
                 <button
                     onClick={() => setTab('policy')}
                     className={cn(
-                        "flex items-center gap-3 px-6 py-4.5 border-b-2 font-black text-xs uppercase tracking-widest transition-all shrink-0 relative",
+                        "flex items-center gap-2 sm:gap-3 px-4 sm:px-6 py-3.5 sm:py-4.5 border-b-2 font-black text-xs uppercase tracking-widest transition-all shrink-0 relative",
                         tab === 'policy'
                             ? "border-purple-500 text-purple-700 bg-purple-50/10"
                             : "border-transparent text-slate-400 hover:text-slate-600"
@@ -344,7 +344,7 @@ export default function MemoInboxContainer({ memos, initialFolder = 'inbox', isA
             {/* Memos List */}
             <div className="flex-grow overflow-y-auto min-h-[350px]">
                 {filteredMemos.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center p-20 text-center space-y-4">
+                    <div className="flex flex-col items-center justify-center p-10 sm:p-20 text-center space-y-4">
                         <div className="w-16 h-16 bg-slate-50 rounded-full flex items-center justify-center mx-auto border border-slate-100 text-slate-200">
                             <Clock size={32} />
                         </div>
@@ -354,173 +354,10 @@ export default function MemoInboxContainer({ memos, initialFolder = 'inbox', isA
                         </p>
                     </div>
                 ) : (
-                    <div className="divide-y divide-slate-100">
-                        {filteredMemos.map(memo => {
-                            const isStarred = memo.priority === 'High' || starredIds.has(memo.id);
-                            
-                            return (
-                                <div
-                                    key={`${memo.folder}-${memo.id}-${memo.step_order ?? ''}`}
-                                    onClick={() => openMemo(memoHref(memo))}
-                                    className={cn(
-                                        "flex items-center gap-4 px-6 py-4 hover:bg-slate-50 transition-all cursor-pointer relative group",
-                                        memo.is_unread ? "bg-blue-50/20 border-l-4 border-l-blue-600" : "bg-white"
-                                    )}
-                                >
-                                    {/* Action Box: Star Icon */}
-                                    <button
-                                        type="button"
-                                        onClick={(e) => toggleStar(e, memo.id)}
-                                        className="shrink-0 text-slate-300 hover:text-amber-500 transition-colors cursor-pointer"
-                                    >
-                                        <Star
-                                            size={16}
-                                            className={cn(
-                                                "transition-all",
-                                                isStarred ? "text-amber-500 fill-amber-500 scale-110" : "opacity-40 group-hover:opacity-100"
-                                            )}
-                                        />
-                                    </button>
-
-                                    {/* Title, with the sender and a preview of the message below it */}
-                                    <div className="flex-grow min-w-0 flex items-start gap-3">
-                                        <div
-                                            aria-hidden
-                                            className={cn(
-                                                "mt-0.5 w-7 h-7 rounded-lg flex items-center justify-center font-black text-[10px] uppercase shrink-0",
-                                                memo.is_unread ? "bg-blue-600 text-white shadow-md shadow-blue-600/10" : "bg-slate-100 text-slate-400"
-                                            )}
-                                        >
-                                            {memo.creator_name?.[0]}
-                                        </div>
-                                        <div className="min-w-0 flex-1">
-                                            <p className={cn(
-                                                "text-xs truncate tracking-tight uppercase",
-                                                memo.is_unread ? "font-black text-slate-800" : "font-bold text-slate-600"
-                                            )}>
-                                                {memo.title}
-                                            </p>
-                                            <p className="mt-0.5 flex items-baseline gap-1.5 min-w-0 text-[11px]">
-                                                <span className={cn(
-                                                    "shrink-0 max-w-[60%] truncate",
-                                                    memo.is_unread ? "font-bold text-slate-700" : "font-semibold text-slate-500"
-                                                )}>
-                                                    {memo.creator_name}
-                                                </span>
-                                                {memo.content && (
-                                                    <>
-                                                        <span aria-hidden className="text-slate-300 shrink-0">·</span>
-                                                        <span className="truncate font-medium text-slate-400">{memoPreview(memo.content)}</span>
-                                                    </>
-                                                )}
-                                            </p>
-                                        </div>
-                                    </div>
-
-                                    {/* Attachment count & Badges */}
-                                    <div className="shrink-0 flex items-center gap-2">
-                                        {/* Paperclip */}
-                                        {memo.attachment_count > 0 && (
-                                            <span className="text-slate-300 group-hover:text-blue-500 transition-colors flex items-center gap-0.5 font-bold text-[9px] px-1 py-0.5 rounded bg-slate-50 border border-slate-100">
-                                                <Paperclip size={10} />
-                                                {memo.attachment_count}
-                                            </span>
-                                        )}
-                                        {/* Budget Memo Requisition */}
-                                        {memo.is_budget_memo === 1 && (
-                                            <span className="bg-emerald-50 text-emerald-800 border border-emerald-100 text-[8px] font-black uppercase tracking-widest px-2 py-0.5 rounded-lg flex items-center gap-1">
-                                                <Wallet size={9} />
-                                                Budget
-                                            </span>
-                                        )}
-                                        {/* Action Priority Badges */}
-                                        {memo.action_type === 'Approval' && (
-                                            <span className="bg-blue-600 text-white text-[8px] font-black uppercase tracking-[0.2em] px-2 py-0.5 rounded-lg flex items-center gap-1 shadow-sm shrink-0">
-                                                <CheckSquare size={9} />
-                                                Decision Step {memo.step_order}
-                                            </span>
-                                        )}
-                                        {memo.action_type === 'Consultation' && (
-                                            <span className="bg-purple-600 text-white text-[8px] font-black uppercase tracking-[0.2em] px-2 py-0.5 rounded-lg flex items-center gap-1 shadow-sm shrink-0">
-                                                <MessageSquare size={9} />
-                                                Input Requested
-                                            </span>
-                                        )}
-                                        {memo.has_reply && (
-                                            <span
-                                                title={memo.replied_at ? `Last reply ${formatDate(memo.replied_at)}` : undefined}
-                                                className="bg-sky-600 text-white text-[8px] font-black uppercase tracking-[0.2em] px-2 py-0.5 rounded-lg flex items-center gap-1 shadow-sm shrink-0"
-                                            >
-                                                <MessageSquare size={9} />
-                                                Reply
-                                            </span>
-                                        )}
-                                        {/* My decision (Decisions folder) */}
-                                        {memo.my_decision && (
-                                            <span
-                                                title={memo.decided_at ? `Decided ${formatDate(memo.decided_at)}` : undefined}
-                                                className={cn(
-                                                    "text-[8px] font-black uppercase tracking-[0.2em] px-2 py-0.5 rounded-lg flex items-center gap-1 border shrink-0",
-                                                    memo.my_decision === 'Approved' ? "bg-emerald-50 text-emerald-700 border-emerald-200" : "bg-red-50 text-red-700 border-red-200"
-                                                )}
-                                            >
-                                                {memo.my_decision === 'Approved' ? <Check size={9} /> : <AlertCircle size={9} />}
-                                                {memo.my_decision}
-                                                {memo.decided_at && <span className="font-bold normal-case tracking-normal opacity-70">· {formatDate(memo.decided_at)}</span>}
-                                            </span>
-                                        )}
-                                        {/* Priority High Star */}
-                                        {memo.priority === 'High' && (
-                                            <span className="bg-red-50 text-red-600 border border-red-100 text-[8px] font-black uppercase tracking-widest px-2 py-0.5 rounded-lg shrink-0">
-                                                Urgent
-                                            </span>
-                                        )}
-                                    </div>
-
-                                    {/* Quick Actions */}
-                                    <div className="w-20 shrink-0 flex items-center justify-end gap-1.5">
-                                        {folder === 'drafts' ? (
-                                            <>
-                                                <button
-                                                    type="button"
-                                                    title="Continue Editing"
-                                                    onClick={(e) => {
-                                                        e.preventDefault();
-                                                        e.stopPropagation();
-                                                        openMemo(`/dashboard/memos/${memo.uuid}/edit`);
-                                                    }}
-                                                    className="w-7 h-7 bg-blue-50 border border-blue-100 hover:bg-blue-600 hover:text-white rounded-lg flex items-center justify-center text-blue-600 transition-all shadow-sm"
-                                                >
-                                                    <Pencil size={12} />
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    title="Delete Draft"
-                                                    onClick={(e) => {
-                                                        e.preventDefault();
-                                                        e.stopPropagation();
-                                                        setDeleteDraftId(memo.id);
-                                                    }}
-                                                    className="w-7 h-7 bg-red-50 border border-red-100 hover:bg-red-600 hover:text-white rounded-lg flex items-center justify-center text-red-600 transition-all shadow-sm"
-                                                >
-                                                    <Trash2 size={12} />
-                                                </button>
-                                            </>
-                                        ) : (
-                                            <button
-                                                type="button"
-                                                title="Open Memo"
-                                                onClick={(e) => { e.stopPropagation(); openMemo(`/dashboard/memos/${memo.uuid}`); }}
-                                                className="w-7 h-7 bg-blue-50 border border-blue-100 hover:bg-blue-600 hover:text-white rounded-lg flex items-center justify-center text-blue-600 transition-all shadow-sm"
-                                            >
-                                                <ArrowRight size={13} />
-                                            </button>
-                                        )}
-                                    </div>
-                                </div>
-                            );
-                        })}
-                    </div>
+                    <>
+                        <MemoCardList {...listProps} />
+                        <MemoTable {...listProps} />
+                    </>
                 )}
             </div>
 

@@ -64,7 +64,7 @@ export default async function ImprestManagerPage() {
                                     </div>
                                     <ArrowRight size={16} className="text-slate-300 group-hover:text-[#1a5aa6] group-hover:translate-x-0.5 transition shrink-0 mt-1" />
                                 </div>
-                                <dl className="mt-4 grid grid-cols-3 gap-2">
+                                <dl className="mt-4 grid grid-cols-2 min-[400px]:grid-cols-3 gap-2">
                                     <div>
                                         <dt className="text-[9px] font-black uppercase tracking-widest text-slate-400">Given</dt>
                                         <dd className="text-xs font-black text-emerald-700">{formatNGN(i.given)}</dd>

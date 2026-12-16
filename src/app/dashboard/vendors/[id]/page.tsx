@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { auth } from '@/auth';
 import { AlertCircle, Building2, Mail, Phone, MapPin, Landmark, ChevronLeft } from 'lucide-react';
+import { MobileCard, MobileCardList } from '@/components/ui/MobileCard';
 import { cn, formatDate } from '@/lib/utils';
 import { listVendorRecords, canManageVendors } from '@/lib/vendor-data';
 import { canViewFinanceReports, getFinanceReport } from '@/lib/finance-report';
@@ -98,7 +99,8 @@ export default async function VendorDetailPage({ params }: { params: Promise<{ i
                 {report.obligations.length === 0 ? (
                     <p className="px-5 py-10 text-center text-xs text-slate-400 font-medium">No memo for this vendor has reached Finance yet.</p>
                 ) : (
-                    <div className="overflow-x-auto">
+                    <>
+                    <div className="hidden lg:block print:block overflow-x-auto">
                         <table className="w-full text-left">
                             <thead className="bg-slate-50/60">
                                 <tr>
@@ -127,6 +129,24 @@ export default async function VendorDetailPage({ params }: { params: Promise<{ i
                             </tbody>
                         </table>
                     </div>
+                    <MobileCardList>
+                        {report.obligations.map(o => (
+                            <MobileCard
+                                key={o.processingId}
+                                href={`/dashboard/memos/${o.uuid}`}
+                                eyebrow={o.reference || undefined}
+                                title={o.title}
+                                subtitle={`Sent to Finance ${formatDate(o.routedAt)}`}
+                                badge={<span className={statusBadge(o.status)}>{o.status}</span>}
+                                fields={[
+                                    { label: 'Invoice', value: formatNGN(o.expected) },
+                                    { label: 'Paid', value: formatNGN(o.paid), tone: 'paid', numeric: true },
+                                    { label: 'Balance', value: formatNGN(o.balance), tone: o.balance > 0 ? 'balance' : 'muted' },
+                                ]}
+                            />
+                        ))}
+                    </MobileCardList>
+                    </>
                 )}
             </section>
 
@@ -135,7 +155,7 @@ export default async function VendorDetailPage({ params }: { params: Promise<{ i
                     <div className="px-5 py-4 border-b border-slate-100">
                         <h2 className="text-sm font-black text-[#0b2a5b]">Recent payments</h2>
                     </div>
-                    <div className="overflow-x-auto">
+                    <div className="hidden lg:block print:block overflow-x-auto">
                         <table className="w-full text-left">
                             <thead className="bg-slate-50/60">
                                 <tr>
@@ -157,6 +177,20 @@ export default async function VendorDetailPage({ params }: { params: Promise<{ i
                             </tbody>
                         </table>
                     </div>
+                    <MobileCardList>
+                        {report.recentPayments.map(p => (
+                            <MobileCard
+                                key={p.id}
+                                href={`/dashboard/memos/${p.uuid}`}
+                                title={p.title}
+                                badge={<span className="font-mono text-[11px] font-bold text-slate-700 bg-slate-100 border border-slate-200 rounded-md px-2 py-0.5 whitespace-nowrap">{p.voucher}</span>}
+                                fields={[
+                                    { label: 'Amount', value: formatNGN(p.amount), tone: 'paid' },
+                                    { label: 'Date', value: formatDate(p.paidAt), numeric: true },
+                                ]}
+                            />
+                        ))}
+                    </MobileCardList>
                 </section>
             )}
         </div>

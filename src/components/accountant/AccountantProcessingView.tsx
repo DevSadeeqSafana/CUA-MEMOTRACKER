@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import CommentContent from '@/components/memos/CommentContent';
 import { cn, formatDate } from '@/lib/utils';
+import { MobileCard, MobileCardList } from '@/components/ui/MobileCard';
 import Pagination from '@/components/ui/Pagination';
 import { updateFinanceMemoProcessingStatus } from '@/lib/actions';
 import toast from 'react-hot-toast';
@@ -507,7 +508,8 @@ export default function AccountantProcessingView({ initialMemos }: AccountantPro
                         </p>
                     </div>
                 ) : (
-                    <div className="overflow-x-auto">
+                    <>
+                    <div className="hidden lg:block print:block overflow-x-auto">
                         <table className="w-full text-left border-collapse">
                             <thead>
                                 <tr className="bg-slate-50/80 border-b border-slate-200 text-[11px] font-black text-slate-500 uppercase tracking-wider">
@@ -534,10 +536,11 @@ export default function AccountantProcessingView({ initialMemos }: AccountantPro
                                                     </span>
                                                     <Link
                                                         href={`/dashboard/memos/${memo.uuid}`}
-                                                        className="font-bold text-slate-900 group-hover:text-blue-700 transition-colors line-clamp-1 mt-0.5 flex items-center gap-1"
+                                                        title={memo.title}
+                                                        className="font-bold text-slate-900 group-hover:text-blue-700 transition-colors line-clamp-2 mt-0.5"
                                                     >
                                                         {memo.title}
-                                                        <ArrowUpRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
+                                                        <ArrowUpRight size={14} className="inline ml-1 align-text-bottom opacity-0 group-hover:opacity-100 transition-opacity" />
                                                     </Link>
                                                     {memo.category && (
                                                         <span className="text-[10px] font-semibold text-slate-400 mt-0.5">
@@ -637,6 +640,57 @@ export default function AccountantProcessingView({ initialMemos }: AccountantPro
                             </tbody>
                         </table>
                     </div>
+
+                    {/* Phones and tablets: one card per memo */}
+                    <MobileCardList>
+                        {pagedMemos.map(memo => {
+                            const amount = memoTotal(memo);
+                            const paid = memoPaid(memo);
+                            const vendorsWithId = memoItemVendors(memo).filter(v => v.vendor_id);
+                            const payee = vendorsWithId.length > 1 ? `${vendorsWithId.length} vendors` : (memo.payee_name || memo.vendor_name);
+                            return (
+                                <MobileCard
+                                    key={memo.processing_id}
+                                    href={`/dashboard/memos/${memo.uuid}`}
+                                    eyebrow={memo.reference_number || 'No reference'}
+                                    title={memo.title}
+                                    subtitle={<>{memo.creator_name}{memo.creator_designation ? ` · ${memo.creator_designation}` : ''}{memo.category ? ` · ${memo.category}` : ''}</>}
+                                    badge={<>
+                                        {getStatusBadge(memo.processing_status)}
+                                        {memo.is_imprest && (
+                                            <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[9px] font-black uppercase tracking-widest text-amber-700">Imprest</span>
+                                        )}
+                                    </>}
+                                    fields={[
+                                        { label: 'Amount', value: amount > 0 ? naira(amount) : 'Not set', tone: amount > 0 ? 'strong' : 'muted' },
+                                        ...(paid > 0 ? [
+                                            { label: 'Paid', value: naira(paid), tone: 'paid' as const, numeric: true },
+                                            ...(amount - paid > 0 ? [{ label: 'Balance', value: naira(amount - paid), tone: 'balance' as const }] : []),
+                                        ] : []),
+                                        ...(memo.approved_amount != null && Number(memo.requested_amount) > Number(memo.approved_amount)
+                                            ? [{ label: 'Requested', value: `${naira(Number(memo.requested_amount))} (part approved)`, wide: true, tone: 'muted' as const }]
+                                            : []),
+                                        ...(payee ? [{ label: 'Pay to', value: payee }] : []),
+                                        { label: 'Voucher', value: memo.voucher_number
+                                            ? `${memo.voucher_number}${memoPayments(memo).length > 1 ? ` +${memoPayments(memo).length - 1}` : ''}`
+                                            : 'Unassigned', tone: memo.voucher_number ? 'default' : 'muted' },
+                                        { label: 'Routed', value: formatDate(memo.routed_at) },
+                                        ...(memo.budget_items_count > 0 ? [{ label: 'Items', value: memo.budget_items_count }] : []),
+                                    ]}
+                                    footer={
+                                        <button
+                                            onClick={() => openProcessingModal(memo)}
+                                            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2.5 bg-[#0b2a5b] hover:bg-[#082352] text-white rounded-xl font-bold text-xs shadow-sm"
+                                        >
+                                            <Edit3 size={14} />
+                                            Process Status
+                                        </button>
+                                    }
+                                />
+                            );
+                        })}
+                    </MobileCardList>
+                    </>
                 )}
                 {filteredMemos.length > 0 && (
                     <>

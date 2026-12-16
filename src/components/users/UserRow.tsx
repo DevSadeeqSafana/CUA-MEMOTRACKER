@@ -25,9 +25,11 @@ import toast from 'react-hot-toast';
 interface UserRowProps {
     user: any;
     managers: any[];
+    /** row: a table row (large screens); card: a stacked card (phones and tablets) */
+    variant?: 'row' | 'card';
 }
 
-export default function UserRow({ user, managers }: UserRowProps) {
+export default function UserRow({ user, managers, variant = 'row' }: UserRowProps) {
     const [isExpanded, setIsExpanded] = useState(false);
     const [isAssigningLM, setIsAssigningLM] = useState(false);
     const [managerSearchTerm, setManagerSearchTerm] = useState('');
@@ -219,6 +221,169 @@ export default function UserRow({ user, managers }: UserRowProps) {
         document.body
     );
 
+    const detailPanel = (
+        <div className="animate-in slide-in-from-top-2 duration-300">
+            <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em] mb-4">Detailed Profile</h4>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm space-y-3">
+                    <div className="flex justify-between items-center text-sm">
+                        <span className="text-slate-400 font-bold text-[10px] uppercase tracking-widest">Internal ID</span>
+                        <span className="font-bold text-slate-900 text-xs">#CUA-{String(user.id).padStart(5, '0')}</span>
+                    </div>
+                    <div className="flex justify-between items-center text-sm">
+                        <span className="text-slate-400 font-bold text-[10px] uppercase tracking-widest">Staff ID</span>
+                        <span className="font-bold text-slate-900 text-xs">{user.staff_id || 'NOT LINKED'}</span>
+                    </div>
+                    <div className="flex justify-between items-center text-sm">
+                        <span className="text-slate-400 font-bold text-[10px] uppercase tracking-widest">Department</span>
+                        <span className="font-bold text-slate-900 text-xs">{user.department}</span>
+                    </div>
+                    <div className="flex justify-between items-center text-sm">
+                        <span className="text-slate-400 font-bold text-[10px] uppercase tracking-widest">Status</span>
+                        <span className={cn("font-black text-[9px] uppercase tracking-widest px-2 py-0.5 rounded-lg", user.is_active ? "bg-emerald-50 text-emerald-600 border border-emerald-100" : "bg-slate-100 text-slate-400 border border-slate-200")}>
+                            {user.is_active ? 'Active' : 'Inactive'}
+                        </span>
+                    </div>
+                </div>
+
+                <div className="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm">
+                    <p className="text-slate-400 font-bold text-[10px] uppercase tracking-widest mb-3">Reporting To</p>
+                    {user.manager_name ? (
+                        <div className="flex items-center gap-3">
+                            <div className="w-10 h-10 rounded-xl bg-[#0b2a5b] text-white flex items-center justify-center font-black text-sm relative">
+                                <Shield size={20} className="opacity-10 absolute" />
+                                <span>{user.manager_name[0]}</span>
+                            </div>
+                            <div>
+                                <p className="text-sm font-black text-[#0b2a5b] uppercase tracking-tight">{user.manager_name}</p>
+                                <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest">Line Manager</p>
+                            </div>
+                        </div>
+                    ) : (
+                        <div className="flex items-center gap-2 text-amber-600">
+                            <UserPlus size={16} />
+                            <span className="text-[11px] font-black uppercase tracking-widest">No manager assigned</span>
+                        </div>
+                    )}
+                    <div className="mt-4 flex gap-2">
+                        <button
+                            onClick={openModal}
+                            className="flex-1 px-4 py-2 bg-[#0b2a5b] text-white rounded-xl text-[10px] font-black uppercase tracking-widest hover:bg-[#1a5aa6] transition-all shadow-sm"
+                        >
+                            {user.line_manager_id ? 'Change Manager' : 'Assign Manager'}
+                        </button>
+                        {user.line_manager_id && (
+                            <button
+                                onClick={handleRemoveLM}
+                                disabled={isUpdating}
+                                className="px-4 py-2 bg-red-50 border border-red-200 text-red-500 rounded-xl text-[10px] font-black uppercase tracking-widest hover:bg-red-100 transition-all disabled:opacity-50 flex items-center gap-1.5"
+                            >
+                                <UserMinus size={12} />
+                                Remove
+                            </button>
+                        )}
+                    </div>
+                </div>
+
+                <div className="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm">
+                    <p className="text-slate-400 font-bold text-[10px] uppercase tracking-widest mb-3">System Roles</p>
+                    <div className="flex flex-wrap gap-2">
+                        {user.roles.length > 0 ? user.roles.map((role: string) => (
+                            <span key={role} className="px-2.5 py-1 bg-blue-50 text-blue-700 text-[9px] font-black uppercase tracking-wider rounded-lg border border-blue-100">
+                                {role}
+                            </span>
+                        )) : (
+                            <span className="text-[10px] text-slate-300 font-black uppercase tracking-widest italic">No roles assigned</span>
+                        )}
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
+
+    const lineManagerButton = (
+        <button
+            onClick={openModal}
+            className={cn(
+                "p-1.5 rounded-lg transition-all border shrink-0",
+                user.line_manager_id
+                    ? "text-slate-400 border-slate-200 hover:text-blue-600 hover:border-blue-200 hover:bg-white"
+                    : "text-amber-600 border-amber-200 bg-amber-50 hover:bg-amber-100"
+            )}
+            title={user.line_manager_id ? "Change Line Manager" : "Assign Line Manager"}
+            aria-label={user.line_manager_id ? "Change Line Manager" : "Assign Line Manager"}
+        >
+            {user.line_manager_id ? <RefreshCw size={12} /> : <UserPlus size={12} />}
+        </button>
+    );
+
+    if (variant === 'card') {
+        return (
+            <li className={cn("rounded-2xl border border-slate-200 bg-white p-4 space-y-3 shadow-sm", !user.is_active && "bg-slate-50", isExpanded && "border-blue-200")}>
+                <div className="flex items-start gap-3">
+                    <div className={cn(
+                        "w-10 h-10 rounded-xl flex items-center justify-center font-black text-xs leading-none select-none uppercase shrink-0",
+                        user.is_active ? "bg-[#0b2a5b] text-white" : "bg-slate-200 text-slate-500"
+                    )}>
+                        {(user.username && user.username[0]) || 'U'}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                        <p className="text-sm font-bold text-slate-900 break-words">{user.username}</p>
+                        <p className="text-[11px] font-bold uppercase tracking-wide text-slate-400">
+                            {user.staff_id || `#CUA-${String(user.id).padStart(5, '0')}`}
+                            {!user.is_active && <span className="ml-2 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[9px] font-black tracking-widest text-slate-400">Inactive</span>}
+                        </p>
+                    </div>
+                    <div className="shrink-0">
+                        <UserTableActions user={user} managers={managers} />
+                    </div>
+                </div>
+
+                <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2.5 text-xs">
+                    <div className="min-w-0">
+                        <dt className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Email</dt>
+                        <dd className="mt-0.5 font-medium text-slate-600 break-all flex items-center gap-1.5"><Mail size={12} className="opacity-40 shrink-0" />{user.email}</dd>
+                    </div>
+                    <div className="min-w-0">
+                        <dt className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Department</dt>
+                        <dd className="mt-0.5 font-bold text-slate-700 break-words">{user.department || '—'}</dd>
+                    </div>
+                    <div className="min-w-0">
+                        <dt className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Reporting to</dt>
+                        <dd className="mt-0.5 flex items-center gap-2">
+                            {user.manager_name
+                                ? <span className="font-medium text-slate-600 break-words">{user.manager_name}</span>
+                                : <span className="text-[10px] text-amber-600 font-black uppercase tracking-widest">Not assigned</span>}
+                            {lineManagerButton}
+                        </dd>
+                    </div>
+                    <div className="min-w-0">
+                        <dt className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Roles</dt>
+                        <dd className="mt-1 flex flex-wrap gap-1.5">
+                            {user.roles.length > 0 ? user.roles.map((role: string) => (
+                                <span key={role} className="px-2 py-0.5 bg-blue-50 text-blue-700 text-[9px] font-black uppercase tracking-wider rounded-md border border-blue-100">
+                                    {role}
+                                </span>
+                            )) : <span className="text-slate-300 font-bold">None</span>}
+                        </dd>
+                    </div>
+                </dl>
+
+                <button
+                    onClick={() => setIsExpanded(!isExpanded)}
+                    aria-expanded={isExpanded}
+                    className="flex items-center gap-1 text-[11px] font-bold text-[#1a5aa6]"
+                >
+                    {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                    {isExpanded ? 'Hide details' : 'More details'}
+                </button>
+                {isExpanded && detailPanel}
+
+                {assignModal}
+            </li>
+        );
+    }
+
     return (
         <>
             <tr className={cn(
@@ -275,18 +440,7 @@ export default function UserRow({ user, managers }: UserRowProps) {
                             <span className="text-[10px] text-slate-300 font-black uppercase tracking-widest italic">N/A</span>
                         )}
                         
-                        <button 
-                            onClick={openModal}
-                            className={cn(
-                                "p-1.5 rounded-lg transition-all border shrink-0",
-                                user.line_manager_id 
-                                    ? "text-slate-400 border-slate-200 hover:text-blue-600 hover:border-blue-200 hover:bg-white" 
-                                    : "text-amber-600 border-amber-200 bg-amber-50 hover:bg-amber-100"
-                            )}
-                            title={user.line_manager_id ? "Change Line Manager" : "Assign Line Manager"}
-                        >
-                            {user.line_manager_id ? <RefreshCw size={12} /> : <UserPlus size={12} />}
-                        </button>
+                        {lineManagerButton}
                     </div>
                 </td>
                 <td className="px-4 md:px-6 py-3.5">
@@ -307,83 +461,7 @@ export default function UserRow({ user, managers }: UserRowProps) {
             {isExpanded && (
                 <tr className="bg-slate-50/50">
                     <td colSpan={6} className="px-8 py-6 border-b border-slate-100">
-                        <div className="animate-in slide-in-from-top-2 duration-300">
-                            <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em] mb-4">Detailed Profile</h4>
-                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                                <div className="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm space-y-3">
-                                    <div className="flex justify-between items-center text-sm">
-                                        <span className="text-slate-400 font-bold text-[10px] uppercase tracking-widest">Internal ID</span>
-                                        <span className="font-bold text-slate-900 text-xs">#CUA-{String(user.id).padStart(5, '0')}</span>
-                                    </div>
-                                    <div className="flex justify-between items-center text-sm">
-                                        <span className="text-slate-400 font-bold text-[10px] uppercase tracking-widest">Staff ID</span>
-                                        <span className="font-bold text-slate-900 text-xs">{user.staff_id || 'NOT LINKED'}</span>
-                                    </div>
-                                    <div className="flex justify-between items-center text-sm">
-                                        <span className="text-slate-400 font-bold text-[10px] uppercase tracking-widest">Department</span>
-                                        <span className="font-bold text-slate-900 text-xs">{user.department}</span>
-                                    </div>
-                                    <div className="flex justify-between items-center text-sm">
-                                        <span className="text-slate-400 font-bold text-[10px] uppercase tracking-widest">Status</span>
-                                        <span className={cn("font-black text-[9px] uppercase tracking-widest px-2 py-0.5 rounded-lg", user.is_active ? "bg-emerald-50 text-emerald-600 border border-emerald-100" : "bg-slate-100 text-slate-400 border border-slate-200")}>
-                                            {user.is_active ? 'Active' : 'Inactive'}
-                                        </span>
-                                    </div>
-                                </div>
-
-                                <div className="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm">
-                                    <p className="text-slate-400 font-bold text-[10px] uppercase tracking-widest mb-3">Reporting To</p>
-                                    {user.manager_name ? (
-                                        <div className="flex items-center gap-3">
-                                            <div className="w-10 h-10 rounded-xl bg-[#0b2a5b] text-white flex items-center justify-center font-black text-sm relative">
-                                                <Shield size={20} className="opacity-10 absolute" />
-                                                <span>{user.manager_name[0]}</span>
-                                            </div>
-                                            <div>
-                                                <p className="text-sm font-black text-[#0b2a5b] uppercase tracking-tight">{user.manager_name}</p>
-                                                <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest">Line Manager</p>
-                                            </div>
-                                        </div>
-                                    ) : (
-                                        <div className="flex items-center gap-2 text-amber-600">
-                                            <UserPlus size={16} />
-                                            <span className="text-[11px] font-black uppercase tracking-widest">No manager assigned</span>
-                                        </div>
-                                    )}
-                                    <div className="mt-4 flex gap-2">
-                                        <button
-                                            onClick={openModal}
-                                            className="flex-1 px-4 py-2 bg-[#0b2a5b] text-white rounded-xl text-[10px] font-black uppercase tracking-widest hover:bg-[#1a5aa6] transition-all shadow-sm"
-                                        >
-                                            {user.line_manager_id ? 'Change Manager' : 'Assign Manager'}
-                                        </button>
-                                        {user.line_manager_id && (
-                                            <button
-                                                onClick={handleRemoveLM}
-                                                disabled={isUpdating}
-                                                className="px-4 py-2 bg-red-50 border border-red-200 text-red-500 rounded-xl text-[10px] font-black uppercase tracking-widest hover:bg-red-100 transition-all disabled:opacity-50 flex items-center gap-1.5"
-                                            >
-                                                <UserMinus size={12} />
-                                                Remove
-                                            </button>
-                                        )}
-                                    </div>
-                                </div>
-
-                                <div className="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm">
-                                    <p className="text-slate-400 font-bold text-[10px] uppercase tracking-widest mb-3">System Roles</p>
-                                    <div className="flex flex-wrap gap-2">
-                                        {user.roles.length > 0 ? user.roles.map((role: string) => (
-                                            <span key={role} className="px-2.5 py-1 bg-blue-50 text-blue-700 text-[9px] font-black uppercase tracking-wider rounded-lg border border-blue-100">
-                                                {role}
-                                            </span>
-                                        )) : (
-                                            <span className="text-[10px] text-slate-300 font-black uppercase tracking-widest italic">No roles assigned</span>
-                                        )}
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
+                        {detailPanel}
                     </td>
                 </tr>
             )}

@@ -7,6 +7,7 @@ import { Parser } from 'json2csv';
 import toast from 'react-hot-toast';
 import { cn, formatDate } from '@/lib/utils';
 import ReportModal from '@/components/reports/ReportModal';
+import { MobileCard, MobileCardList } from '@/components/ui/MobileCard';
 import type { VendorReport, VendorReportMemo, VendorReportRow } from '@/lib/vendor-report';
 
 const formatNGN = (v: number) => `₦${v.toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -39,7 +40,8 @@ function downloadCsv(filename: string, csv: string) {
 export function VendorMemoBreakdown({ row }: { row: VendorReportRow }) {
     const showPayee = row.vendorId === null;
     return (
-        <div className="overflow-x-auto">
+        <>
+        <div className="hidden lg:block print:block overflow-x-auto">
             <table className="w-full text-left">
                 <thead className="bg-slate-50/60">
                     <tr>
@@ -78,6 +80,33 @@ export function VendorMemoBreakdown({ row }: { row: VendorReportRow }) {
                 </tfoot>
             </table>
         </div>
+        <MobileCardList>
+            {row.memos.map(m => (
+                <MobileCard
+                    key={m.processingId}
+                    href={`/dashboard/memos/${m.uuid}`}
+                    eyebrow={m.reference || undefined}
+                    title={m.title}
+                    subtitle={<>Sent to Finance {formatDate(m.routedAt)}{showPayee ? ` · ${m.payee || 'Payee not set'}` : ''}</>}
+                    badge={<span className={statusBadge(m.status)}>{m.status}</span>}
+                    fields={[
+                        { label: 'Invoice', value: formatNGN(m.invoice) },
+                        { label: 'Paid', value: formatNGN(m.paid), tone: 'paid', numeric: true },
+                        { label: 'Balance', value: formatNGN(m.balance), tone: m.balance > 0 ? 'balance' : 'muted' },
+                    ]}
+                />
+            ))}
+            <MobileCard
+                highlight
+                title={`Total (${row.memos.length} memo${row.memos.length === 1 ? '' : 's'})`}
+                fields={[
+                    { label: 'Invoice', value: formatNGN(row.invoice), tone: 'strong' },
+                    { label: 'Paid', value: formatNGN(row.paid), tone: 'paid', numeric: true },
+                    { label: 'Balance', value: formatNGN(row.balance), tone: 'balance' },
+                ]}
+            />
+        </MobileCardList>
+        </>
     );
 }
 
@@ -147,7 +176,8 @@ export default function VendorReportTable({ report, singleVendor }: { report: Ve
             {rows.length === 0 ? (
                 <p className="px-5 py-10 text-center text-xs text-slate-400 font-medium">No memos in the finance queue match these filters.</p>
             ) : (
-                <div className="overflow-x-auto">
+                <>
+                <div className="hidden lg:block print:block overflow-x-auto">
                     <table className="w-full text-left">
                         <thead className="bg-slate-50/60">
                             <tr>
@@ -190,6 +220,37 @@ export default function VendorReportTable({ report, singleVendor }: { report: Ve
                         )}
                     </table>
                 </div>
+                <MobileCardList>
+                    {rows.map(r => (
+                        <MobileCard
+                            key={r.vendorId ?? 'none'}
+                            eyebrow={r.vendorId ? `Vendor ID ${r.vendorId}` : 'Not a registered vendor'}
+                            title={
+                                <button type="button" onClick={() => setOpen(r)} className={cn('text-left underline decoration-slate-300 underline-offset-2', !r.vendorId && 'italic text-slate-500')}>
+                                    {r.name}
+                                </button>
+                            }
+                            subtitle={`${r.memos.length} memo${r.memos.length === 1 ? '' : 's'}`}
+                            fields={[
+                                { label: 'Invoice', value: formatNGN(r.invoice) },
+                                { label: 'Paid', value: formatNGN(r.paid), tone: 'paid', numeric: true },
+                                { label: 'Balance', value: formatNGN(r.balance), tone: r.balance > 0 ? 'balance' : 'muted' },
+                            ]}
+                        />
+                    ))}
+                    {rows.length > 1 && (
+                        <MobileCard
+                            highlight
+                            title={`Total (${rows.length} vendors, ${totals.memos} memos)`}
+                            fields={[
+                                { label: 'Invoice', value: formatNGN(totals.invoice), tone: 'strong' },
+                                { label: 'Paid', value: formatNGN(totals.paid), tone: 'paid', numeric: true },
+                                { label: 'Balance', value: formatNGN(totals.balance), tone: 'balance' },
+                            ]}
+                        />
+                    )}
+                </MobileCardList>
+                </>
             )}
 
             {/* A single-vendor report shows its memos on the page too, so it prints in full */}
