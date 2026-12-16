@@ -4,7 +4,7 @@ import ModalPortal from '@/components/ui/ModalPortal';
 import { useEffect, useMemo, useState } from 'react';
 import {
     CheckCircle2, XCircle, FilePlus, Send, Landmark, Pencil, Paperclip,
-    History, X, Forward, Reply, Shuffle, Download, Clock, ArrowRight, MessageSquareQuote, Route,
+    History, X, Forward, Reply, Shuffle, Download, Clock, ArrowRight, MessageSquareQuote, Route, BellRing,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import CommentContent from '@/components/memos/CommentContent';
@@ -23,6 +23,7 @@ const ICONS: Record<AuditEventType, typeof CheckCircle2> = {
     revision: Pencil,
     attachment: Paperclip,
     download: Download,
+    reminder: BellRing,
 };
 
 type Filter = 'all' | 'remarks' | 'decisions' | 'routing' | 'files';
@@ -30,7 +31,7 @@ const FILTERS: { id: Filter; label: string; test: (e: AuditEvent) => boolean }[]
     { id: 'all', label: 'Everything', test: () => true },
     { id: 'remarks', label: 'What was said', test: e => Boolean(e.remark) },
     { id: 'decisions', label: 'Decisions', test: e => ['approval', 'rejection', 'acknowledgment', 'finance'].includes(e.type) },
-    { id: 'routing', label: 'Movement', test: e => ['creation', 'routing', 'consultation', 'reply', 'distribution'].includes(e.type) || e.id === 'finance-routed' },
+    { id: 'routing', label: 'Movement', test: e => ['creation', 'routing', 'consultation', 'reply', 'distribution', 'reminder'].includes(e.type) || e.id === 'finance-routed' },
     { id: 'files', label: 'Files & edits', test: e => ['attachment', 'download', 'revision'].includes(e.type) },
 ];
 
@@ -40,6 +41,7 @@ function tone(e: AuditEvent) {
     if (e.status === 'pending') return 'bg-amber-100 text-amber-700 ring-amber-50';
     if (e.type === 'consultation' || e.type === 'reply' || e.type === 'routing') return 'bg-blue-600 text-white ring-blue-100';
     if (e.type === 'finance') return 'bg-violet-600 text-white ring-violet-100';
+    if (e.type === 'reminder') return 'bg-amber-500 text-white ring-amber-100';
     if (e.type === 'download' || e.type === 'attachment' || e.type === 'revision') return 'bg-slate-500 text-white ring-slate-100';
     return 'bg-emerald-500 text-white ring-emerald-100';
 }

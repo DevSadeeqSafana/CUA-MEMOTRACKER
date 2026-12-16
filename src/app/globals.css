@@ -185,3 +185,16 @@ a.memo-ref:hover {
     max-width: 75vw;
   }
 }
+
+/* Buzz (reminder) bell: a short ring when the buzz window opens or a new buzz arrives */
+@keyframes buzz-wiggle {
+  0%, 100% { transform: rotate(0deg); }
+  15% { transform: rotate(-16deg); }
+  30% { transform: rotate(14deg); }
+  45% { transform: rotate(-10deg); }
+  60% { transform: rotate(8deg); }
+  75% { transform: rotate(-4deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .animate-\[buzz-wiggle_1s_ease-in-out_2\] { animation: none !important; }
+}

@@ -5,7 +5,7 @@ import { commentToPlainText } from './rich-text';
 
 export type AuditEventType =
     | 'creation' | 'approval' | 'rejection' | 'distribution' | 'acknowledgment'
-    | 'routing' | 'consultation' | 'reply' | 'finance' | 'revision' | 'attachment' | 'download';
+    | 'routing' | 'consultation' | 'reply' | 'finance' | 'revision' | 'attachment' | 'download' | 'reminder';
 
 export interface AuditEvent {
     id: string;
@@ -282,6 +282,22 @@ export function buildAuditEvents({ memo, approvals, recipients, consultations, f
             status: 'completed',
             user: log.action_by_name,
             summary: 'downloaded a PDF copy',
+        });
+    }
+
+    for (const log of byAction('BUZZ_MEMO')) {
+        const d = parseLogValue(log.new_value);
+        events.push({
+            id: `buzz-${log.id}`,
+            type: 'reminder',
+            title: 'Buzz Sent',
+            description: `${log.action_by_name} buzzed ${d.toName || 'the next person'} to act on this memo.${d.note ? ` Note: "${d.note}"` : ''}`,
+            timestamp: iso(log.timestamp),
+            status: 'completed',
+            user: log.action_by_name,
+            summary: 'sent a buzz (reminder)',
+            to: d.toName ? [d.toName] : undefined,
+            remark: d.note || null,
         });
     }
 

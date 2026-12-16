@@ -2,6 +2,7 @@ import { auth, signOut } from '@/auth';
 import Sidebar from '@/components/layout/Sidebar';
 import GlobalSearch from '@/components/layout/GlobalSearch';
 import NotificationBell from '@/components/layout/NotificationBell';
+import BuzzIndicator from '@/components/layout/BuzzIndicator';
 import UserMenu from '@/components/layout/UserMenu';
 import ServiceWorkerRegister from '@/components/pwa/ServiceWorkerRegister';
 import InstallPrompt from '@/components/pwa/InstallPrompt';
@@ -43,6 +44,7 @@ export default async function DashboardLayout({
                     <div className="max-w-[1400px] mx-auto px-4 md:px-8 lg:px-10 h-16 flex items-center gap-3">
                         <GlobalSearch />
                         <div className="ml-auto flex items-center gap-2">
+                            <BuzzIndicator />
                             <NotificationBell />
                             <UserMenu
                                 name={session?.user?.name}

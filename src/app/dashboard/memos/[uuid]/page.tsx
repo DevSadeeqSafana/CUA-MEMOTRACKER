@@ -17,7 +17,8 @@ import {
     Target,
     Pencil,
     AlertTriangle,
-    XCircle
+    XCircle,
+    BellRing
 } from 'lucide-react';
 import Link from 'next/link';
 import DownloadPdfButton from '@/components/memos/DownloadPdfButton';
@@ -41,6 +42,8 @@ import { getImprestForMemo } from '@/lib/imprest';
 import { canViewFinanceReports } from '@/lib/finance-report';
 import ImprestPanel from '@/components/memos/ImprestPanel';
 import MemoPager from '@/components/memos/MemoPager';
+import BuzzButton from '@/components/memos/BuzzButton';
+import { buzzTargetViews, canSendBuzz, computeBuzzTargets, loadMemoBuzzStats } from '@/lib/buzz-data';
 
 export default async function MemoDetailsPage({
     params,
@@ -81,7 +84,7 @@ export default async function MemoDetailsPage({
     const [
         budgetItems, attachments, approvals, financeProcessing, allRecipients, routingLogs,
         financePayments, memoVendor, isApproverGroupMember, consultations, replies, isReplyParticipant, auditEvents,
-        imprest,
+        imprest, buzzStats,
     ] = await Promise.all([
         // Budget items (budget memos)
         query(
@@ -166,6 +169,8 @@ export default async function MemoDetailsPage({
         loadMemoAuditTrail(memo.id),
         // Imprest the Accountant marked on this memo, if any
         getImprestForMemo(memo.id),
+        // Buzz (reminder) counts for this memo
+        loadMemoBuzzStats(memo.id, currentUserId),
     ]);
 
     const budgetGrandTotal = budgetItems.reduce((acc, item) => acc + (parseFloat(item.total) || 0), 0);
@@ -242,6 +247,11 @@ export default async function MemoDetailsPage({
         || String(session.user.email || '').toLowerCase().includes('chidi.ojiako');
     const showImprest = !!imprest && (isImprestHolder || canViewFinanceReports(session));
 
+    // Buzz: anyone on the memo's route can remind whoever the memo is waiting on
+    const buzzInput = { memo, approvals, finance: financeProcessingRecord, recipients: allRecipients, consultations, viewerId: currentUserId };
+    const buzzTargets = buzzTargetViews(computeBuzzTargets(buzzInput), buzzStats);
+    const showBuzzTotal = buzzStats.total > 0 && canSendBuzz(buzzInput);
+
     const toRecipients = allRecipients.filter((r: any) => r.recipient_type === 'To');
     const ccRecipients = allRecipients.filter((r: any) => r.recipient_type === 'CC');
     const bccRecipients = allRecipients.filter((r: any) => r.recipient_type === 'BCC');
@@ -281,10 +291,17 @@ export default async function MemoDetailsPage({
                         <div className="text-[9px] font-black uppercase tracking-widest text-slate-400 bg-slate-50 border border-slate-200 px-2.5 py-1 rounded-lg">
                             {memo.memo_type}
                         </div>
+                        {(showBuzzTotal || buzzStats.toViewer > 0) && (
+                            <div className="flex items-center gap-1 text-[9px] font-black uppercase tracking-widest text-amber-800 bg-amber-100 border border-amber-300 px-2.5 py-1 rounded-lg" title="Buzzes are reminders to act on this memo">
+                                <BellRing size={11} />
+                                {buzzStats.toViewer > 0 ? `You were buzzed ${buzzStats.toViewer}× on this memo` : `Buzzed ${buzzStats.total}×`}
+                            </div>
+                        )}
                     </div>
                 </div>
 
                 <div className="flex items-center gap-2 flex-wrap ml-auto">
+                    <BuzzButton memoId={memo.id} targets={buzzTargets} />
                     {canReply && (
                         <MemoReplyButton
                             memoId={memo.id}
