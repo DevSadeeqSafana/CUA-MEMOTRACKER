@@ -40,11 +40,16 @@ export default function VendorFormModal({ vendor, initialName, showBankFields, o
     const [error, setError] = useState<string | null>(null);
 
     useEffect(() => {
-        const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !saving) onClose(); };
-        document.addEventListener('keydown', onKey);
+        // Captured first, so a window underneath (e.g. Compose) doesn't also close on Esc
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key !== 'Escape') return;
+            e.preventDefault();
+            if (!saving) onClose();
+        };
+        document.addEventListener('keydown', onKey, true);
         const prev = document.body.style.overflow;
         document.body.style.overflow = 'hidden';
-        return () => { document.removeEventListener('keydown', onKey); document.body.style.overflow = prev; };
+        return () => { document.removeEventListener('keydown', onKey, true); document.body.style.overflow = prev; };
     }, [onClose, saving]);
 
     const set = (key: keyof VendorInput) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
@@ -73,14 +78,14 @@ export default function VendorFormModal({ vendor, initialName, showBankFields, o
 
     // Rendered into <body>: the memo form is itself a <form>, and forms cannot be nested.
     return createPortal(
-        <div className="fixed inset-0 z-[60] flex items-end justify-center bg-slate-900/60 p-0 backdrop-blur-sm sm:items-center sm:p-4" onClick={() => !saving && onClose()}>
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 p-[2.5vw] backdrop-blur-sm md:p-4" onClick={() => !saving && onClose()}>
             <form
                 onSubmit={submit}
                 onClick={e => e.stopPropagation()}
                 role="dialog"
                 aria-modal="true"
                 aria-labelledby="vendor-form-title"
-                className="flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-t-2xl border border-slate-200 bg-white shadow-2xl sm:rounded-2xl"
+                className="modal-panel flex max-h-[92vh] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
             >
                 <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-5 py-4">
                     <div className="flex items-center gap-3">

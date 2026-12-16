@@ -30,7 +30,7 @@ export interface MemoPdfData {
     memoType?: string | null;
     category?: string | null;
     contentHtml: string;
-    /** registered vendor the memo concerns */
+    /** vendor named on an older memo itself (newer memos name a vendor per requisition item) */
     vendor?: { name: string; contact?: string | null } | null;
     from: MemoPerson;
     to: MemoPerson[];
@@ -39,7 +39,7 @@ export interface MemoPdfData {
     budget?: {
         year?: string | null;
         category?: string | null;
-        items: { category?: string | null; description: string; quantity: number | string; amount: number; total: number }[];
+        items: { category?: string | null; description: string; vendor?: string | null; quantity: number | string; amount: number; total: number }[];
     } | null;
     /** attachment file names; full copies are appended after the memo pages */
     attachments: string[];
@@ -237,6 +237,7 @@ export default function MemoPdf({ memo }: { memo: MemoPdfData }) {
                         <View style={s.table}>
                             <View style={[s.tr, { backgroundColor: '#f4f7fb' }]} fixed>
                                 <Text style={[s.th, { flex: 3 }]}>ITEM</Text>
+                                <Text style={[s.th, { flex: 2 }]}>VENDOR</Text>
                                 <Text style={[s.th, { width: 40, textAlign: 'center' }]}>QTY</Text>
                                 <Text style={[s.th, { width: 90, textAlign: 'right' }]}>UNIT</Text>
                                 <Text style={[s.th, { width: 100, textAlign: 'right' }]}>SUBTOTAL</Text>
@@ -247,6 +248,7 @@ export default function MemoPdf({ memo }: { memo: MemoPdfData }) {
                                         {item.category ? <Text style={{ fontSize: 7, color: MUTED, fontWeight: 600 }}>{item.category.toUpperCase()}</Text> : null}
                                         <Text>{item.description}</Text>
                                     </View>
+                                    <Text style={[s.td, { flex: 2 }]}>{item.vendor || '—'}</Text>
                                     <Text style={[s.td, { width: 40, textAlign: 'center' }]}>{String(item.quantity)}</Text>
                                     <Text style={[s.td, { width: 90, textAlign: 'right' }]}>{naira(item.amount)}</Text>
                                     <Text style={[s.td, { width: 100, textAlign: 'right', fontWeight: 600, color: NAVY }]}>{naira(item.total)}</Text>

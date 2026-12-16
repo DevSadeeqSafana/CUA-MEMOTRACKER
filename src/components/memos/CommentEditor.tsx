@@ -30,6 +30,8 @@ interface CommentEditorProps {
     // 'dark' for use on the navy decision panel
     variant?: 'light' | 'dark';
     className?: string;
+    // Classes for the writing area, e.g. a taller min height: '[&_.comment-editor]:min-h-[220px]'
+    contentClassName?: string;
 }
 
 function readToolbarState(editor: Editor) {
@@ -83,6 +85,7 @@ export default function CommentEditor({
     autoFocus = false,
     variant = 'light',
     className,
+    contentClassName,
 }: CommentEditorProps) {
     const dark = variant === 'dark';
 
@@ -215,7 +218,7 @@ export default function CommentEditor({
 
             <EditorContent
                 editor={editor}
-                className={cn('px-5 py-4 text-sm font-medium', dark && '[&_.ProseMirror_a]:text-blue-300')}
+                className={cn('px-5 py-4 text-sm font-medium', dark && '[&_.ProseMirror_a]:text-blue-300', contentClassName)}
             />
 
             <style jsx global>{`

@@ -3,7 +3,7 @@ import { IMPREST_EXPENSE_SECTIONS } from '@/lib/imprest-categories';
 
 // Individual Expenses Head Report (imprest): what holders spent on each expense head,
 // one column per semester in the period, with section subtotals, grand total and % of total.
-// Layout follows the Accountant's template: resources/Expenses Head Report PER SEMESTER.pdf
+// Layout follows the Accountant's template: docs/resources/Expenses Head Report PER SEMESTER.pdf
 // Money is summed in kobo (integers) so totals never pick up rounding errors.
 
 export interface HeadsReportSemester {
@@ -81,6 +81,7 @@ export async function getImprestHeadsReport(input: { from?: string; to?: string 
             SELECT DATE_FORMAT(e.expense_date, '%Y-%m-%d') AS day, e.category, SUM(e.amount) AS total, COUNT(*) AS n
             FROM memo_imprest_expenses e
             WHERE e.expense_date BETWEEN ? AND ?
+              AND e.status = 'Approved'   -- only spending the Accountant has accepted
             GROUP BY day, e.category
         `, [from, to]) as Promise<{ day: string; category: string; total: string; n: number }[]>,
     ]);

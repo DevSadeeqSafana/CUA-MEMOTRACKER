@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useSyncExternalStore } from 'react';
+import { useState, useEffect, useMemo, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { usePathname, useSearchParams } from 'next/navigation';
@@ -24,7 +24,11 @@ import {
     ClipboardList,
     HandCoins,
     ChevronsLeft,
-    ChevronsRight
+    ChevronsRight,
+    ChevronDown,
+    Wallet,
+    ClipboardCheck,
+    type LucideIcon
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { getSidebarCounts } from '@/lib/actions';
@@ -51,6 +55,57 @@ const subscribeCollapsed = (cb: () => void) => {
 };
 const readCollapsed = () => document.documentElement.dataset.sidebar === 'collapsed';
 
+// Dropdown groups (Finance Manager, Imprest): which ones the user opened or closed by hand
+const GROUPS_KEY = 'cua.sidebar.groups';
+const GROUPS_EVENT = 'cua-sidebar-groups-change';
+const subscribeGroups = (cb: () => void) => {
+    window.addEventListener(GROUPS_EVENT, cb);
+    return () => window.removeEventListener(GROUPS_EVENT, cb);
+};
+const readGroups = () => {
+    try { return localStorage.getItem(GROUPS_KEY) || '{}'; } catch { return '{}'; }
+};
+
+type Counts = {
+    inbox: number; important: number; actions: number; sent: number; drafts: number;
+    accountant_queue?: number; imprest_review?: number; imprest_rejected?: number;
+};
+type BadgeKey = keyof Counts;
+type NavLink = { kind: 'link'; href: string; label: string; icon: LucideIcon; roles: string[]; badgeKey?: BadgeKey; isCompose?: boolean };
+type NavGroup = { kind: 'group'; id: string; label: string; icon: LucideIcon; roles: string[]; children: NavItem[] };
+type NavItem = NavLink | NavGroup;
+
+const FINANCE_ROLES = ['Accountant', 'Administrator', 'VC'];
+const REVIEW_ROLES = ['Accountant', 'Administrator'];
+
+const NAV: NavItem[] = [
+    { kind: 'link', href: '/dashboard/memos/new', label: 'Compose', icon: PlusCircle, roles: [], isCompose: true },
+    { kind: 'link', href: '/dashboard', label: 'Overview', icon: CheckSquare, roles: [] },
+    { kind: 'link', href: '/dashboard/tasks?folder=inbox', label: 'Inbox', icon: Inbox, roles: [], badgeKey: 'inbox' },
+    {
+        kind: 'group', id: 'finance', label: 'Finance Manager', icon: Wallet, roles: FINANCE_ROLES, children: [
+            { kind: 'link', href: '/dashboard/accountant', label: 'Finance Queue', icon: Landmark, roles: ['Accountant', 'Administrator'], badgeKey: 'accountant_queue' },
+            { kind: 'link', href: '/dashboard/finance-reports', label: 'Finance Reports', icon: Receipt, roles: FINANCE_ROLES },
+            { kind: 'link', href: '/dashboard/vendor-report', label: 'Vendor Report', icon: ClipboardList, roles: FINANCE_ROLES },
+            {
+                kind: 'group', id: 'imprest', label: 'Imprest', icon: HandCoins, roles: FINANCE_ROLES, children: [
+                    { kind: 'link', href: '/dashboard/imprest/review', label: 'Review Submissions', icon: ClipboardCheck, roles: REVIEW_ROLES, badgeKey: 'imprest_review' },
+                    { kind: 'link', href: '/dashboard/imprest', label: 'Imprest Report', icon: BarChart2, roles: FINANCE_ROLES },
+                ],
+            },
+            { kind: 'link', href: '/dashboard/vendors', label: 'Vendors', icon: Building2, roles: FINANCE_ROLES },
+        ],
+    },
+    { kind: 'link', href: '/dashboard/imprest/manager', label: 'Imprest Manager', icon: HandCoins, roles: [], badgeKey: 'imprest_rejected' },
+    { kind: 'link', href: '/dashboard/tasks?folder=important', label: 'Important', icon: Star, roles: [], badgeKey: 'important' },
+    { kind: 'link', href: '/dashboard/tasks?folder=actions', label: 'Action Queue', icon: AlertCircle, roles: [], badgeKey: 'actions' },
+    { kind: 'link', href: '/dashboard/tasks?folder=decided', label: 'My Decisions', icon: CheckCircle2, roles: [] },
+    { kind: 'link', href: '/dashboard/tasks?folder=sent', label: 'Sent Memos', icon: Send, roles: [], badgeKey: 'sent' },
+    { kind: 'link', href: '/dashboard/tasks?folder=drafts', label: 'Drafts', icon: FileText, roles: [], badgeKey: 'drafts' },
+    { kind: 'link', href: '/dashboard/users', label: 'User Directory', icon: Users, roles: ['Administrator'] },
+    { kind: 'link', href: '/dashboard/reports', label: 'Analytics & Reports', icon: BarChart2, roles: ['Administrator'] },
+];
+
 export default function Sidebar({ userRoles }: { userRoles: string[] }) {
     const [isOpen, setIsOpen] = useState(false);
     const collapsed = useSyncExternalStore(subscribeCollapsed, readCollapsed, () => false);
@@ -66,9 +121,18 @@ export default function Sidebar({ userRoles }: { userRoles: string[] }) {
     const searchParams = useSearchParams();
     const folder = searchParams.get('folder') || 'inbox';
 
-    const [counts, setCounts] = useState<{ inbox: number, important: number, actions: number, sent: number, drafts: number, accountant_queue?: number }>({
-        inbox: 0, important: 0, actions: 0, sent: 0, drafts: 0, accountant_queue: 0
+    const [counts, setCounts] = useState<Counts>({
+        inbox: 0, important: 0, actions: 0, sent: 0, drafts: 0, accountant_queue: 0, imprest_review: 0, imprest_rejected: 0
     });
+
+    // Groups the user opened/closed by hand; otherwise a group is open when it holds the current page
+    const groupsRaw = useSyncExternalStore(subscribeGroups, readGroups, () => '{}');
+    const groupState = useMemo<Record<string, boolean>>(() => {
+        try {
+            const v = JSON.parse(groupsRaw);
+            return v && typeof v === 'object' ? v : {};
+        } catch { return {}; }
+    }, [groupsRaw]);
 
     const fetchCounts = async () => {
         const result = await getSidebarCounts();
@@ -99,28 +163,120 @@ export default function Sidebar({ userRoles }: { userRoles: string[] }) {
     // 30 seconds while the tab is visible.
     useVisiblePolling(fetchCounts, 30000, [pathname]);
 
-    const navLinks = [
-        { href: '/dashboard/memos/new', label: 'Compose', icon: PlusCircle, roles: [], isCompose: true },
-        { href: '/dashboard', label: 'Overview', icon: CheckSquare, roles: [] },
-        { href: '/dashboard/tasks?folder=inbox', label: 'Inbox', icon: Inbox, roles: [], badgeKey: 'inbox' as const },
-        { href: '/dashboard/accountant', label: 'Finance Queue', icon: Landmark, roles: ['Accountant', 'Administrator'], badgeKey: 'accountant_queue' as const },
-        { href: '/dashboard/finance-reports', label: 'Finance Reports', icon: Receipt, roles: ['Accountant', 'Administrator', 'VC'] },
-        { href: '/dashboard/vendor-report', label: 'Vendor Report', icon: ClipboardList, roles: ['Accountant', 'Administrator', 'VC'] },
-        { href: '/dashboard/imprest', label: 'Imprest', icon: HandCoins, roles: [] },
-        { href: '/dashboard/vendors', label: 'Vendors', icon: Building2, roles: [] },
-        { href: '/dashboard/tasks?folder=important', label: 'Important', icon: Star, roles: [], badgeKey: 'important' as const },
-        { href: '/dashboard/tasks?folder=actions', label: 'Action Queue', icon: AlertCircle, roles: [], badgeKey: 'actions' as const },
-        { href: '/dashboard/tasks?folder=decided', label: 'My Decisions', icon: CheckCircle2, roles: [] },
-        { href: '/dashboard/tasks?folder=sent', label: 'Sent Memos', icon: Send, roles: [], badgeKey: 'sent' as const },
-        { href: '/dashboard/tasks?folder=drafts', label: 'Drafts', icon: FileText, roles: [], badgeKey: 'drafts' as const },
-        { href: '/dashboard/users', label: 'User Directory', icon: Users, roles: ['Administrator'] },
-        { href: '/dashboard/reports', label: 'Analytics & Reports', icon: BarChart2, roles: ['Administrator'] },
-    ];
-
     const canSeeLink = (roles: string[]) => {
         if (roles.length === 0) return true;
         return roles.some(r => userRoles.includes(r));
     };
+
+    // Active folder / query param matching
+    const isLinkActive = (link: NavLink) => link.isCompose
+        ? pathname === link.href
+        : pathname === link.href.split('?')[0] && (link.href.includes('?folder=') ? folder === link.href.split('?folder=')[1] : true);
+
+    /** Items this user may see; a group with nothing visible inside is dropped. */
+    const visible = (items: NavItem[]): NavItem[] => items.flatMap<NavItem>(item => {
+        if (!canSeeLink(item.roles)) return [];
+        if (item.kind === 'link') return [item];
+        const children = visible(item.children);
+        return children.length ? [{ ...item, children }] : [];
+    });
+    const containsActive = (item: NavItem): boolean =>
+        item.kind === 'link' ? isLinkActive(item) : item.children.some(containsActive);
+    const badgeTotal = (item: NavItem): number =>
+        item.kind === 'link' ? (item.badgeKey ? counts[item.badgeKey] ?? 0 : 0) : item.children.reduce((n, c) => n + badgeTotal(c), 0);
+
+    const toggleGroup = (id: string, open: boolean) => {
+        try { localStorage.setItem(GROUPS_KEY, JSON.stringify({ ...groupState, [id]: !open })); } catch { /* private mode */ }
+        window.dispatchEvent(new Event(GROUPS_EVENT));
+    };
+
+    const renderLink = (link: NavLink, depth: number) => {
+        const Icon = link.icon;
+        const isActive = isLinkActive(link);
+        const badge = link.badgeKey ? counts[link.badgeKey] ?? 0 : 0;
+
+        if (link.isCompose) {
+            return (
+                <Link
+                    key={link.href}
+                    href={link.href}
+                    title="Compose memo"
+                    className="group/compose flex items-center gap-3 w-full px-4 py-3 mt-1 mb-5 md:sb-collapsed:justify-center md:sb-collapsed:px-0 bg-white text-[#0b2a5b] hover:bg-slate-50 font-semibold rounded-xl shadow-lg shadow-black/20 transition-all duration-200 hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] text-sm shrink-0"
+                >
+                    <PlusCircle size={18} className="text-[#1a5aa6]" />
+                    <span className="flex-1 md:sb-collapsed:hidden">Compose memo</span>
+                    <ArrowRight size={16} className="transition-transform group-hover/compose:translate-x-1 md:sb-collapsed:hidden" />
+                </Link>
+            );
+        }
+
+        return (
+            <Link key={link.href} href={link.href} title={link.label} aria-current={isActive ? 'page' : undefined} className={cn(
+                "relative flex items-center gap-3 px-3.5 rounded-xl transition-all group md:sb-collapsed:justify-center md:sb-collapsed:px-0",
+                depth > 0 ? "py-2 md:sb-collapsed:py-2.5" : "py-2.5",
+                isActive ? "bg-white/[0.12] text-white border border-white/15 font-semibold" : "border border-transparent hover:bg-white/[0.07] text-white/80 hover:text-white font-medium"
+            )}>
+                <Icon size={depth > 0 ? 16 : 18} className={cn(
+                    "transition-all shrink-0",
+                    isActive ? "opacity-100 text-[#a9d4f5]" : "opacity-70 group-hover:opacity-100"
+                )} />
+                <span className={cn(depth > 0 ? "text-[13px]" : "text-sm", "md:sb-collapsed:sr-only")}>{link.label}</span>
+                {badge > 0 && (
+                    <span aria-hidden className="hidden md:sb-collapsed:block absolute top-1.5 right-2.5 w-2 h-2 rounded-full bg-[#e3ac3a] ring-2 ring-[#0d3470]" />
+                )}
+                {badge > 0 && (
+                    <span className="md:sb-collapsed:hidden ml-auto bg-[#a9d4f5]/15 border border-[#a9d4f5]/25 text-[#a9d4f5] font-black text-[9px] px-2 py-0.5 rounded-full shadow-sm shrink-0">
+                        {badge}
+                    </span>
+                )}
+            </Link>
+        );
+    };
+
+    const renderGroup = (group: NavGroup, depth: number) => {
+        const Icon = group.icon;
+        const active = containsActive(group);
+        const open = groupState[group.id] ?? active;
+        const badge = badgeTotal(group);
+        const panelId = `nav-group-${group.id}`;
+        return (
+            <div key={group.id} className="space-y-1">
+                {/* In the collapsed icon rail the header is hidden and every child shows as an icon */}
+                <button
+                    type="button"
+                    onClick={() => toggleGroup(group.id, open)}
+                    aria-expanded={open}
+                    aria-controls={panelId}
+                    className={cn(
+                        "md:sb-collapsed:hidden w-full flex items-center gap-3 px-3.5 rounded-xl transition-all group border border-transparent",
+                        depth > 0 ? "py-2" : "py-2.5",
+                        active && !open ? "bg-white/[0.08] text-white font-semibold" : "hover:bg-white/[0.07] text-white/80 hover:text-white font-medium"
+                    )}
+                >
+                    <Icon size={depth > 0 ? 16 : 18} className={cn("shrink-0 transition-all", active ? "opacity-100 text-[#a9d4f5]" : "opacity-70 group-hover:opacity-100")} />
+                    <span className={cn(depth > 0 ? "text-[13px]" : "text-sm", "flex-1 text-left")}>{group.label}</span>
+                    {!open && badge > 0 && (
+                        <span className="bg-[#e3ac3a]/20 border border-[#e3ac3a]/40 text-[#f3cf86] font-black text-[9px] px-2 py-0.5 rounded-full shrink-0">{badge}</span>
+                    )}
+                    <ChevronDown size={14} className={cn("shrink-0 opacity-60 transition-transform duration-200", open && "rotate-180")} />
+                </button>
+                <div
+                    id={panelId}
+                    className={cn(
+                        "space-y-1 ml-4 pl-2 border-l border-white/10",
+                        "md:sb-collapsed:block! md:sb-collapsed:ml-0 md:sb-collapsed:pl-0 md:sb-collapsed:border-l-0",
+                        depth === 0 && "md:sb-collapsed:border-y md:sb-collapsed:border-white/10 md:sb-collapsed:py-1",
+                        !open && "hidden"
+                    )}
+                >
+                    {group.children.map(child => renderItem(child, depth + 1))}
+                </div>
+            </div>
+        );
+    };
+
+    const renderItem = (item: NavItem, depth = 0): React.ReactNode =>
+        item.kind === 'link' ? renderLink(item, depth) : renderGroup(item, depth);
 
     return (
         <>
@@ -181,51 +337,7 @@ export default function Sidebar({ userRoles }: { userRoles: string[] }) {
                 <nav aria-label="Main" className="relative flex-grow p-4 md:sb-collapsed:px-2.5 space-y-1 overflow-y-auto scrollbar-hide">
                     <p className="text-[9px] font-medium text-[#a9d4f5]/70 uppercase tracking-[0.25em] px-3 mb-3 md:sb-collapsed:hidden">Main Navigation</p>
 
-                    {navLinks.filter(l => canSeeLink(l.roles)).map(link => {
-                        const Icon = link.icon;
-                        
-                        // Active folder / query param matching
-                        const isCompose = link.isCompose;
-                        const isActive = isCompose
-                            ? pathname === link.href
-                            : pathname === link.href.split('?')[0] && (link.href.includes('?folder=') ? folder === link.href.split('?folder=')[1] : true);
-
-                        if (isCompose) {
-                            return (
-                                <Link
-                                    key={link.href}
-                                    href={link.href}
-                                    title="Compose memo"
-                                    className="group/compose flex items-center gap-3 w-full px-4 py-3 mt-1 mb-5 md:sb-collapsed:justify-center md:sb-collapsed:px-0 bg-white text-[#0b2a5b] hover:bg-slate-50 font-semibold rounded-xl shadow-lg shadow-black/20 transition-all duration-200 hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] text-sm shrink-0"
-                                >
-                                    <PlusCircle size={18} className="text-[#1a5aa6]" />
-                                    <span className="flex-1 md:sb-collapsed:hidden">Compose memo</span>
-                                    <ArrowRight size={16} className="transition-transform group-hover/compose:translate-x-1 md:sb-collapsed:hidden" />
-                                </Link>
-                            );
-                        }
-
-                        return (
-                            <Link key={link.href} href={link.href} title={link.label} aria-current={isActive ? 'page' : undefined} className={cn(
-                                "relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl transition-all group md:sb-collapsed:justify-center md:sb-collapsed:px-0",
-                                isActive ? "bg-white/[0.12] text-white border border-white/15 font-semibold" : "border border-transparent hover:bg-white/[0.07] text-white/80 hover:text-white font-medium"
-                            )}>
-                                <Icon size={18} className={cn(
-                                    "transition-all shrink-0",
-                                    isActive ? "opacity-100 text-[#a9d4f5]" : "opacity-70 group-hover:opacity-100"
-                                )} />
-                                <span className="text-sm md:sb-collapsed:sr-only">{link.label}</span>
-                                {link.badgeKey && (counts[link.badgeKey] ?? 0) > 0 && (
-                                    <span aria-hidden className="hidden md:sb-collapsed:block absolute top-1.5 right-2.5 w-2 h-2 rounded-full bg-[#e3ac3a] ring-2 ring-[#0d3470]" />
-                                )}
-                                {link.badgeKey && (counts[link.badgeKey] ?? 0) > 0 && (
-                                    <span className="md:sb-collapsed:hidden ml-auto bg-[#a9d4f5]/15 border border-[#a9d4f5]/25 text-[#a9d4f5] font-black text-[9px] px-2 py-0.5 rounded-full shadow-sm shrink-0">
-                                        {counts[link.badgeKey]}
-                                    </span>
-                                )}
-                            </Link>
-                        );
-                    })}
+                    {visible(NAV).map(item => renderItem(item))}
                 </nav>
 
                 {/* Desktop: shrink to icons to give pages more room */}

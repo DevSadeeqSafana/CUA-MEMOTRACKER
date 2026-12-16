@@ -20,7 +20,7 @@ export function ImprestBreakdown({ imprest }: { imprest: ImprestRecord }) {
         <div className="rounded-xl border border-slate-200 overflow-hidden">
             <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-baseline justify-between gap-2">
                 <div className="min-w-0">
-                    <Link href={`/dashboard/memos/${imprest.memoUuid}`} className="text-xs font-black text-[#0b2a5b] hover:text-[#1a5aa6] hover:underline break-words">{imprest.title}</Link>
+                    <Link href={`/dashboard/imprest/${imprest.id}`} className="text-xs font-black text-[#0b2a5b] hover:text-[#1a5aa6] hover:underline break-words">{imprest.title}</Link>
                     <p className="text-[10px] font-mono text-slate-400">{imprest.reference || '—'}</p>
                 </div>
                 <p className="text-[11px] font-bold text-emerald-700">Balance in hand {formatNGN(imprest.balance)}</p>
@@ -53,9 +53,14 @@ export function ImprestBreakdown({ imprest }: { imprest: ImprestRecord }) {
                                 <td className={cn(td, 'whitespace-normal min-w-[14rem]')}>
                                     <span className="text-slate-400 font-semibold">{e.category}:</span> {e.description}
                                     {e.receiptRef && <span className="ml-1 font-mono text-[10px] text-slate-400">(Receipt {e.receiptRef})</span>}
+                                    {e.status !== 'Approved' && (
+                                        <span className={cn('ml-2 text-[9px] font-black uppercase tracking-widest px-1.5 py-0.5 rounded border', e.status === 'Pending' ? 'bg-amber-50 border-amber-200 text-amber-700' : 'bg-rose-50 border-rose-200 text-rose-700')}>
+                                            {e.status === 'Pending' ? 'Awaiting review' : 'Rejected'}
+                                        </span>
+                                    )}
                                 </td>
                                 <td className={td} />
-                                <td className={cn(td, 'text-right text-rose-700')}>{formatNGN(e.amount)}</td>
+                                <td className={cn(td, 'text-right', e.status === 'Approved' ? 'text-rose-700' : e.status === 'Pending' ? 'text-amber-600' : 'text-slate-300 line-through')}>{formatNGN(e.amount)}</td>
                             </tr>
                         ))}
                     </tbody>
@@ -63,7 +68,10 @@ export function ImprestBreakdown({ imprest }: { imprest: ImprestRecord }) {
                         <tr>
                             <td className={cn(td, 'font-black text-[#0b2a5b]')} colSpan={2}>Total</td>
                             <td className={cn(td, 'text-right font-black text-emerald-700')}>{formatNGN(imprest.given)}</td>
-                            <td className={cn(td, 'text-right font-black text-rose-700')}>{formatNGN(imprest.spent)}</td>
+                            <td className={cn(td, 'text-right font-black text-rose-700')}>
+                                {formatNGN(imprest.spent)}
+                                {imprest.pending > 0 && <span className="block text-[10px] font-bold text-amber-600">+ {formatNGN(imprest.pending)} awaiting review</span>}
+                            </td>
                         </tr>
                     </tfoot>
                 </table>
@@ -81,15 +89,16 @@ export default function ImprestReportTable({ report }: { report: ImprestReport }
         try {
             const parser = new Parser({
                 fields: [
-                    { label: 'Holder', value: 'holderName' },
+                    { label: 'Imprest Manager', value: 'holderName' },
                     { label: 'Department', value: 'department' },
                     { label: 'Imprests', value: (r: ImprestHolderRow) => r.imprests.length },
                     { label: 'Amount given (NGN)', value: (r: ImprestHolderRow) => r.given.toFixed(2) },
-                    { label: 'Amount spent (NGN)', value: (r: ImprestHolderRow) => r.spent.toFixed(2) },
+                    { label: 'Amount spent, approved (NGN)', value: (r: ImprestHolderRow) => r.spent.toFixed(2) },
+                    { label: 'Awaiting review (NGN)', value: (r: ImprestHolderRow) => r.pending.toFixed(2) },
                     { label: 'Balance (NGN)', value: (r: ImprestHolderRow) => r.balance.toFixed(2) },
                 ],
             });
-            const total = { holderName: 'TOTAL', department: '', imprests: { length: totals.imprests }, given: totals.given, spent: totals.spent, balance: totals.balance };
+            const total = { holderName: 'TOTAL', department: '', imprests: { length: totals.imprests }, given: totals.given, spent: totals.spent, pending: totals.pending, balance: totals.balance };
             const csv = parser.parse([...holders, total as unknown as ImprestHolderRow]);
             const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
             const url = URL.createObjectURL(blob);
@@ -111,8 +120,8 @@ export default function ImprestReportTable({ report }: { report: ImprestReport }
         <section className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0">
-                    <h2 className="text-sm font-black text-[#0b2a5b]">Imprest by holder</h2>
-                    <p className="text-[11px] text-slate-400 font-medium mt-0.5">One row per holder. Click a name to see what they were given and each item spent.</p>
+                    <h2 className="text-sm font-black text-[#0b2a5b]">Imprest by Imprest Manager</h2>
+                    <p className="text-[11px] text-slate-400 font-medium mt-0.5">One row per Imprest Manager. Click a name to see what they were given and each item spent.</p>
                 </div>
                 <div className="flex gap-2 print:hidden">
                     <button type="button" onClick={() => window.print()} disabled={holders.length === 0} className="flex items-center gap-2 px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-[10px] font-black uppercase tracking-widest transition-colors disabled:opacity-40">
@@ -133,10 +142,11 @@ export default function ImprestReportTable({ report }: { report: ImprestReport }
                     <table className="w-full text-left">
                         <thead className="bg-slate-50/60">
                             <tr>
-                                <th className={th}>Holder</th>
+                                <th className={th}>Imprest Manager</th>
                                 <th className={th}>Department</th>
                                 <th className={cn(th, 'text-right')}>Amount given</th>
-                                <th className={cn(th, 'text-right')}>Amount spent</th>
+                                <th className={cn(th, 'text-right')}>Spent (approved)</th>
+                                <th className={cn(th, 'text-right')}>Awaiting review</th>
                                 <th className={cn(th, 'text-right')}>Balance</th>
                             </tr>
                         </thead>
@@ -150,6 +160,7 @@ export default function ImprestReportTable({ report }: { report: ImprestReport }
                                     <td className={cn(td, 'whitespace-normal text-slate-500')}>{h.department || '—'}</td>
                                     <td className={cn(td, 'text-right text-emerald-700')}>{formatNGN(h.given)}</td>
                                     <td className={cn(td, 'text-right text-rose-700')}>{formatNGN(h.spent)}</td>
+                                    <td className={cn(td, 'text-right', h.pending > 0 ? 'text-amber-600' : 'text-slate-300')}>{formatNGN(h.pending)}</td>
                                     <td className={cn(td, 'text-right font-black', h.balance > 0 ? 'text-[#0b2a5b]' : 'text-slate-300')}>{formatNGN(h.balance)}</td>
                                 </tr>
                             ))}
@@ -159,6 +170,7 @@ export default function ImprestReportTable({ report }: { report: ImprestReport }
                                 <td className={cn(td, 'font-black text-[#0b2a5b]')} colSpan={2}>Total ({holders.length} holder{holders.length === 1 ? '' : 's'}, {totals.imprests} imprest{totals.imprests === 1 ? '' : 's'})</td>
                                 <td className={cn(td, 'text-right font-black text-emerald-700')}>{formatNGN(totals.given)}</td>
                                 <td className={cn(td, 'text-right font-black text-rose-700')}>{formatNGN(totals.spent)}</td>
+                                <td className={cn(td, 'text-right font-black text-amber-600')}>{formatNGN(totals.pending)}</td>
                                 <td className={cn(td, 'text-right font-black text-[#0b2a5b]')}>{formatNGN(totals.balance)}</td>
                             </tr>
                         </tfoot>
@@ -169,7 +181,7 @@ export default function ImprestReportTable({ report }: { report: ImprestReport }
             {open && (
                 <ReportModal
                     title={open.holderName}
-                    subtitle={`Given ${formatNGN(open.given)} · Spent ${formatNGN(open.spent)} · Balance in hand ${formatNGN(open.balance)}`}
+                    subtitle={`Given ${formatNGN(open.given)} · Spent ${formatNGN(open.spent)}${open.pending > 0 ? ` · Awaiting review ${formatNGN(open.pending)}` : ''} · Balance in hand ${formatNGN(open.balance)}`}
                     onClose={close}
                 >
                     <div className="p-5 space-y-4">

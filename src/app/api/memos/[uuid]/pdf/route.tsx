@@ -30,12 +30,15 @@ export async function GET(request: Request, { params }: { params: Promise<{ uuid
     try {
         const memos = await query(
             `SELECT m.*, ${PERSON_NAME} as creator_name, hd.DesignationName as creator_designation,
-                    bi.year_id, bi.budget_category, bi.other_category
+                    bi.year_id, bi.budget_category, bi.other_category,
+                CASE WHEN fy.EntryID IS NULL THEN NULL
+                     ELSE CONCAT(YEAR(fy.StartDate), ' - ', YEAR(fy.EndDate), ' Fiscal Year') END AS fiscal_year_name
              FROM memos m
              JOIN memo_system_users u ON m.created_by = u.id
              LEFT JOIN hr_staff hs ON u.staff_id = hs.StaffID
              LEFT JOIN hr_designation hd ON hs.DesignationID = hd.EntryID
              LEFT JOIN memo_budget_info bi ON m.id = bi.memo_id
+             LEFT JOIN hr_finance_year fy ON fy.EntryID = bi.year_id
              WHERE m.uuid = ?`,
             [uuid]
         ) as Row[];
@@ -70,7 +73,12 @@ export async function GET(request: Request, { params }: { params: Promise<{ uuid
                  ORDER BY a.step_order ASC`,
                 [memo.id]
             ) as Promise<Row[]>,
-            query('SELECT * FROM memo_budget_items WHERE memo_id = ?', [memo.id]) as Promise<Row[]>,
+            query(
+                `SELECT bi.*, v.vendor_name FROM memo_budget_items bi
+                 LEFT JOIN inventory_vendor v ON v.vendor_id = bi.vendor_id
+                 WHERE bi.memo_id = ? ORDER BY bi.id ASC`,
+                [memo.id]
+            ) as Promise<Row[]>,
             query(
                 `SELECT a.*, ${PERSON_NAME} as uploader_name
                  FROM attachments a
@@ -105,7 +113,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ uuid
             })),
         ].filter(a => a.url);
 
-        const vendor = memo.vendor_id ? await getVendorOption(Number(memo.vendor_id)) : null;
+        // Older memos named one vendor on the memo; newer ones name it on each item
+        const vendor = memo.vendor_id && budgetItems.length === 0 ? await getVendorOption(Number(memo.vendor_id)) : null;
 
         const data: MemoPdfData = {
             title: memo.title,
@@ -123,7 +132,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ uuid
             cc: recipients.filter(r => r.recipient_type === 'CC').map(r => ({ name: r.name, designation: r.designation, department: r.department })),
             through: approvals.map(a => ({ name: a.name, designation: a.designation, department: a.department, status: a.status, decidedAt: a.processed_at })),
             budget: budgetItems.length > 0 ? {
-                year: memo.year_id,
+                year: memo.fiscal_year_name || memo.year_id,
                 category: memo.budget_category === 'Others' ? memo.other_category : memo.budget_category,
                 items: budgetItems.map(item => {
                     // Descriptions are stored as "[Category] description"
@@ -131,6 +140,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ uuid
                     return {
                         category: match ? match[1] : null,
                         description: match ? match[2] : item.description,
+                        vendor: item.vendor_name || null,
                         quantity: item.quantity,
                         amount: parseFloat(item.amount) || 0,
                         total: parseFloat(item.total) || 0,

@@ -13,6 +13,7 @@ import {
 import { approveMemo, rejectMemo } from '@/lib/actions';
 import { cn } from '@/lib/utils';
 import PromptModal from '@/components/ui/PromptModal';
+import SendToAccountantModal, { type SendToAccountantValues } from '@/components/memos/SendToAccountantModal';
 import CommentEditor from '@/components/memos/CommentEditor';
 import { isCommentEmpty } from '@/lib/rich-text';
 import toast from 'react-hot-toast';
@@ -33,6 +34,8 @@ interface ReviewerDecisionPanelProps {
     availableManagers?: any[];
     // Approver-group members may also approve and send the memo to the Accountant
     canSendToAccountant?: boolean;
+    /** The memo's budget items total (0 when it has none) */
+    requestedAmount?: number;
 }
 
 import ConsultationThread from '@/components/memos/ConsultationThread';
@@ -52,7 +55,8 @@ export default function ReviewerDecisionPanel({
     initialApprovers,
     availableUsers,
     availableManagers,
-    canSendToAccountant = false
+    canSendToAccountant = false,
+    requestedAmount = 0
 }: ReviewerDecisionPanelProps) {
     const [isLoading, setIsLoading] = useState(false);
     const [isCompleted, setIsCompleted] = useState(false);
@@ -61,10 +65,10 @@ export default function ReviewerDecisionPanel({
     // null = closed; 'approve' = approve & distribute; 'send' = approve and send to the Accountant
     const [approveMode, setApproveMode] = useState<null | 'approve' | 'send'>(null);
 
-    const handleApprove = async (comments: string = '', sendToAccountant: boolean = false) => {
+    const handleApprove = async (comments: string = '', sendToAccountant: boolean = false, finance?: SendToAccountantValues) => {
         setIsLoading(true);
         try {
-            const result = await approveMemo(memoId, approvalId, comments, sendToAccountant);
+            const result = await approveMemo(memoId, approvalId, comments, sendToAccountant, finance);
             if (result.success) {
                 toast.success(sendToAccountant ? 'Memo approved and sent to the Accountant' : 'Memo approved and distributed institutionally');
                 setIsCompleted(true);
@@ -234,15 +238,25 @@ export default function ReviewerDecisionPanel({
             </div>
 
             <PromptModal
-                isOpen={approveMode !== null}
+                isOpen={approveMode === 'approve'}
                 onClose={() => setApproveMode(null)}
-                onConfirm={(comments) => handleApprove(comments, approveMode === 'send')}
-                title={approveMode === 'send' ? 'Approve & Send to Accountant' : 'Institutional Approval'}
-                description={approveMode === 'send'
-                    ? `Provide final authorization for "${memoTitle}" and send it to the Accountant's desk for financial processing. You may add an optional administrative note.`
-                    : `Provide final authorization for "${memoTitle}". You may add an optional administrative note to this distribution.`}
-                confirmText={approveMode === 'send' ? 'Approve & Send' : 'Approve & Distribute'}
+                onConfirm={(comments) => handleApprove(comments, false)}
+                title="Institutional Approval"
+                description={`Provide final authorization for "${memoTitle}". You may add an optional administrative note to this distribution.`}
+                confirmText="Approve & Distribute"
                 placeholder="Administrative note (optional)..."
+                isLoading={isLoading}
+            />
+
+            <SendToAccountantModal
+                isOpen={approveMode === 'send'}
+                onClose={() => setApproveMode(null)}
+                onConfirm={(values) => handleApprove(values.remark, true, values)}
+                memoTitle={memoTitle}
+                requestedAmount={requestedAmount}
+                title="Approve & Send to Accountant"
+                description={`Provide final authorization for "${memoTitle}" and send it to the Accountant's desk for financial processing.`}
+                confirmText="Approve & Send"
                 isLoading={isLoading}
             />
         </div>

@@ -1,6 +1,6 @@
 // Imprest expense heads: what an imprest expense was spent on (retirement entry
 // classification). Taken from the Accountant's template, "Individual Expenses Head
-// Report" (resources/Expenses Head Report PER SEMESTER.pdf), in the same sections and order.
+// Report" (docs/resources/Expenses Head Report PER SEMESTER.pdf), in the same sections and order.
 // Kept in its own module so client components can import it without the database code.
 
 export const IMPREST_EXPENSE_SECTIONS = [

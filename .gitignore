@@ -39,3 +39,9 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# local documents, notes and old one-off scripts (kept out of the repo)
+/docs/
+
+# files uploaded while running locally
+/public/uploads/

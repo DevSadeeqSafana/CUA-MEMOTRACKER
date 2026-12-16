@@ -1,17 +1,18 @@
 'use server';
 
+import { createNotification, pushNotification } from './notify';
 import { auth } from '@/auth';
 import pool, { query } from './db';
 import { UserFacingError, friendlyError, NOT_AUTHORIZED_MESSAGE } from './errors';
 import { sendMemoNotificationEmail } from './mailer';
 import { generateReferenceNumber } from './memo-utils';
-import { sanitizeCommentHtml, isCommentEmpty } from './rich-text';
+import { sanitizeCommentHtml, isCommentEmpty, commentToPlainText } from './rich-text';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
-import { writeFile, mkdir } from 'fs/promises';
-import path from 'path';
+import { storeUploadedFile } from './file-upload';
 import { createUploadTicket } from './upload-ticket';
 import { resolveVendorId } from './vendor-data';
+import { allowedHosts as attachmentHosts } from './pdf/pdf-attachments';
 
 // Attachment already stored by the backend upload endpoint (see client-upload.ts).
 interface UploadedFile { url: string; name: string; size: number; type: string; }
@@ -132,9 +133,54 @@ async function isApproverGroupMember(userId: number | string) {
     }
 }
 
+/** What the approver states when sending a memo to the Accountant. */
+export type AccountantSendInput = {
+    /** How much of the requested amount is approved (naira). Required when the memo has budget items. */
+    approvedAmount?: string | number | null;
+    /** Note for the Accountant (plain text). */
+    remark?: string | null;
+};
+
+type AccountantSendDetails = { requestedK: number | null; approvedK: number | null; remark: string | null };
+
+const nairaText = (k: number) => `NGN ${(k / 100).toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+/**
+ * Checks the approved amount and remark against the memo's requested amount (its budget
+ * items total). The approved amount may be less than requested, never more.
+ */
+async function prepareAccountantSend(memoId: number, input?: AccountantSendInput): Promise<AccountantSendDetails | { error: string }> {
+    const rows = await query('SELECT SUM(total) AS requested FROM memo_budget_items WHERE memo_id = ?', [memoId]) as any[];
+    const requestedK = rows[0]?.requested !== null && rows[0]?.requested !== undefined ? Math.round(Number(rows[0].requested) * 100) : null;
+    const hasRequest = requestedK !== null && requestedK > 0;
+
+    const rawAmount = String(input?.approvedAmount ?? '').replace(/,/g, '').trim();
+    let approvedK: number | null = null;
+    if (rawAmount) {
+        const n = Number(rawAmount);
+        if (!Number.isFinite(n) || n <= 0) return { error: 'Enter the approved amount as a number greater than zero, e.g. 450000.' };
+        approvedK = Math.round(n * 100);
+        if (approvedK > 999999999999999) return { error: 'The approved amount is too large.' };
+        if (hasRequest && approvedK > requestedK!) {
+            return { error: `The approved amount cannot be more than the ${nairaText(requestedK!)} requested.` };
+        }
+    } else if (hasRequest) {
+        return { error: 'Enter how much of the requested amount you approve.' };
+    }
+
+    // Rich text from the editor: keep only the safe formatting
+    const rawRemark = String(input?.remark ?? '');
+    const remark = isCommentEmpty(rawRemark) ? '' : sanitizeCommentHtml(rawRemark);
+    if (commentToPlainText(remark).length > 1000) return { error: 'The remark must be 1,000 characters or fewer.' };
+    if (remark.length > 20000) return { error: 'The remark has too much formatting. Please shorten it.' };
+
+    return { requestedK: hasRequest ? requestedK : null, approvedK, remark: remark || null };
+}
+
 // Routes a memo an approver-group member explicitly sent to the Accountant,
-// regardless of whether it looks like a finance memo.
-async function sendMemoToAccountant(memoId: number, senderId: number | string) {
+// regardless of whether it looks like a finance memo. The approved amount (if any)
+// becomes the total owed in the Accountant's queue.
+async function sendMemoToAccountant(memoId: number, senderId: number | string, details?: AccountantSendDetails) {
     const accountantId = await getAccountantUserId();
     if (!accountantId) throw new UserFacingError('No Accountant is configured to receive this memo.');
 
@@ -147,26 +193,52 @@ async function sendMemoToAccountant(memoId: number, senderId: number | string) {
     `, [senderId, memoId]) as any[];
     const { title, sender_name } = rows[0] || {};
 
-    await query(`
-        INSERT INTO memo_finance_processing (memo_id, accountant_id, status)
-        VALUES (?, ?, 'Pending Processing')
-        ON DUPLICATE KEY UPDATE accountant_id = VALUES(accountant_id)
-    `, [memoId, accountantId]);
+    const toNaira = (k: number | null | undefined) => (k === null || k === undefined ? null : (k / 100).toFixed(2));
+    try {
+        await query(`
+            INSERT INTO memo_finance_processing
+                (memo_id, accountant_id, status, total_amount, requested_amount, approved_amount, approval_remark, sent_by, sent_at)
+            VALUES (?, ?, 'Pending Processing', ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON DUPLICATE KEY UPDATE
+                accountant_id = VALUES(accountant_id),
+                total_amount = COALESCE(VALUES(total_amount), total_amount),
+                requested_amount = VALUES(requested_amount),
+                approved_amount = VALUES(approved_amount),
+                approval_remark = VALUES(approval_remark),
+                sent_by = VALUES(sent_by),
+                sent_at = VALUES(sent_at)
+        `, [memoId, accountantId, toNaira(details?.approvedK), toNaira(details?.requestedK), toNaira(details?.approvedK), details?.remark ?? null, senderId]);
+    } catch (e: any) {
+        // Database without migrations/20261214_finance_approved_amount.sql: keep the total owed
+        if (e?.code !== 'ER_BAD_FIELD_ERROR') throw e;
+        await query(`
+            INSERT INTO memo_finance_processing (memo_id, accountant_id, status, total_amount)
+            VALUES (?, ?, 'Pending Processing', ?)
+            ON DUPLICATE KEY UPDATE accountant_id = VALUES(accountant_id), total_amount = COALESCE(VALUES(total_amount), total_amount)
+        `, [memoId, accountantId, toNaira(details?.approvedK)]);
+    }
 
     await query(`
         INSERT IGNORE INTO memo_recipients (memo_id, recipient_id, recipient_type)
         VALUES (?, ?, 'To')
     `, [memoId, accountantId]);
 
-    await query(`
-        INSERT INTO notifications (user_id, memo_id, message)
-        VALUES (?, ?, ?)
-    `, [accountantId, memoId, `${sender_name} approved the memo "${title}" and sent it to you for processing.`]);
+    await createNotification(accountantId, memoId, [
+        `${sender_name} approved the memo "${title}" and sent it to you for processing.`,
+        details?.approvedK != null
+            ? (details.requestedK != null && details.approvedK < details.requestedK
+                ? `Approved ${nairaText(details.approvedK)} of the ${nairaText(details.requestedK)} requested.`
+                : `Approved amount: ${nairaText(details.approvedK)}.`)
+            : '',
+        details?.remark ? `Remark: ${commentToPlainText(details.remark).replace(/\s*\n\s*/g, ' ')}` : '',
+    ].filter(Boolean).join(' '));
 }
 
-// An approver-group member who received a distributed memo (or approved it
-// earlier in the chain) sends it to the Accountant after the fact.
-export async function sendReceivedMemoToAccountant(memoId: number) {
+// An approver-group member sends a memo to the Accountant outside the approval step:
+// - after distribution, when they received it or approved it earlier in the chain; or
+// - at any stage after submission, when the memo was forwarded to them for input
+//   (tagged in the consultation thread), so they can approve it for payment directly.
+export async function sendReceivedMemoToAccountant(memoId: number, input?: AccountantSendInput) {
     const session = await auth();
     if (!session?.user?.id) return { success: false, error: NOT_AUTHORIZED_MESSAGE };
     const userId = parseInt(session.user.id);
@@ -180,17 +252,22 @@ export async function sendReceivedMemoToAccountant(memoId: number) {
             SELECT m.uuid, m.status,
                    EXISTS (SELECT 1 FROM memo_recipients mr WHERE mr.memo_id = m.id AND mr.recipient_id = ?) as is_recipient,
                    EXISTS (SELECT 1 FROM memo_approvals a WHERE a.memo_id = m.id AND a.approver_id = ? AND a.status = 'Approved') as approved_it,
+                   EXISTS (SELECT 1 FROM memo_consultations mc WHERE mc.memo_id = m.id AND mc.to_user_id = ? AND mc.type = 'Forward') as was_tagged,
                    EXISTS (SELECT 1 FROM memo_finance_processing fp WHERE fp.memo_id = m.id) as in_queue
             FROM memos m WHERE m.id = ?
-        `, [userId, userId, memoId]) as any[];
+        `, [userId, userId, userId, memoId]) as any[];
         const memo = rows[0];
-        if (!memo || memo.status !== 'Distributed' || !(memo.is_recipient || memo.approved_it)) {
+        const afterDistribution = memo?.status === 'Distributed' && (memo.is_recipient || memo.approved_it);
+        const asTagged = !!memo?.was_tagged && memo.status !== 'Draft' && memo.status !== 'Archived';
+        if (!memo || !(afterDistribution || asTagged)) {
             return { success: false, error: 'This memo cannot be sent to the Accountant.' };
         }
         if (memo.in_queue) return { success: false, error: 'This memo is already in the Accountant\'s finance queue.' };
         if (!(await getAccountantUserId())) return { success: false, error: 'No Accountant is configured to receive this memo.' };
+        const details = await prepareAccountantSend(memoId, input);
+        if ('error' in details) return { success: false, error: details.error };
 
-        await sendMemoToAccountant(memoId, userId);
+        await sendMemoToAccountant(memoId, userId, details);
 
         // Sending it on is an approval: record it on the recipient row too
         await query(
@@ -204,17 +281,22 @@ export async function sendReceivedMemoToAccountant(memoId: number) {
 
         await query(
             'INSERT INTO audit_logs (user_id, action, table_name, record_id, new_value) VALUES (?, ?, ?, ?, ?)',
-            [userId, 'SEND_TO_ACCOUNTANT', 'memos', memoId, JSON.stringify({ via: memo.is_recipient ? 'recipient' : 'approver' })]
+            [userId, 'SEND_TO_ACCOUNTANT', 'memos', memoId, JSON.stringify({
+                via: afterDistribution ? (memo.is_recipient ? 'recipient' : 'approver') : 'consultation',
+                requestedAmount: details.requestedK != null ? (details.requestedK / 100).toFixed(2) : null,
+                approvedAmount: details.approvedK != null ? (details.approvedK / 100).toFixed(2) : null,
+                remark: details.remark,
+            })]
         );
 
-        // A recipient's approval of a distributed memo is the final approval
+        // A recipient's approval of a distributed memo is the final approval;
+        // a tagged member's approval may come while the memo is still in review
         const approverName = await getUserFullName(userId);
         const creatorRows = await query('SELECT created_by, title FROM memos WHERE id = ?', [memoId]) as any[];
-        await query(
-            'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-            [creatorRows[0].created_by, memoId, `${approverName} gave final approval to your memo "${creatorRows[0].title}" and sent it to the Accountant for processing.`]
-        );
-        await sendMemoNotificationEmail(memoId, 'SENT_TO_ACCOUNTANT', { approverName, stage: 'final' });
+        await createNotification(creatorRows[0].created_by, memoId, afterDistribution
+                ? `${approverName} gave final approval to your memo "${creatorRows[0].title}" and sent it to the Accountant for processing.`
+                : `${approverName} approved your memo "${creatorRows[0].title}" and sent it to the Accountant for processing.`);
+        await sendMemoNotificationEmail(memoId, 'SENT_TO_ACCOUNTANT', { approverName, stage: afterDistribution ? 'final' : 'approver' });
 
         revalidatePath(`/dashboard/memos/${memo.uuid}`);
         revalidatePath('/dashboard/accountant');
@@ -228,6 +310,71 @@ export async function sendReceivedMemoToAccountant(memoId: number) {
 // Finance memos never reach the Accountant automatically. Only an approver-group
 // member can send a memo there: "Approve & Send to Accountant" while approving
 // (approveMemo), or "Send to Accountant" afterwards (sendReceivedMemoToAccountant).
+
+/**
+ * Replaces a memo's Financial Requisition (memo_budget_info + memo_budget_items).
+ * A memo with items is a budget memo; with none it is a general memo.
+ * Each item may name its own vendor. On edit, a vendor or invoice already on the memo's
+ * items may stay even if the vendor has since been deactivated; anything new is checked.
+ */
+async function saveRequisition(memoId: number, memoUuid: string, data: FormData) {
+    const previous = await query(
+        `SELECT vendor_id, attachment_path FROM memo_budget_items WHERE memo_id = ?`,
+        [memoId]
+    ) as any[];
+    const previousVendorIds = new Set(previous.map(r => Number(r.vendor_id)).filter(Boolean));
+    const previousPaths = new Set(previous.map(r => r.attachment_path).filter(Boolean));
+
+    const items: any[] = JSON.parse((data.get('budget_items') as string) || '[]');
+
+    // Check every vendor before changing anything
+    const vendorIds: (number | null)[] = [];
+    for (const item of items) {
+        const raw = Number(item.vendor_id) || null;
+        vendorIds.push(await resolveVendorId(raw, raw && previousVendorIds.has(raw) ? raw : null));
+    }
+
+    await query(`DELETE FROM memo_budget_info  WHERE memo_id = ?`, [memoId]);
+    await query(`DELETE FROM memo_budget_items WHERE memo_id = ?`, [memoId]);
+    if (items.length === 0) return;
+
+    const year_id = data.get('year_id') as string;
+    const itemCategories = Array.from(new Set(items.map(i => i.budget_category).filter(Boolean)));
+    const finalBudgetCategory = itemCategories.length > 0 ? itemCategories.join(', ') : (data.get('budget_category') as string);
+    await query(
+        `INSERT INTO memo_budget_info (memo_id, year_id, budget_category, other_category) VALUES (?, ?, ?, ?)`,
+        [memoId, year_id, finalBudgetCategory, data.get('other_category') as string]
+    );
+
+    for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        const subtotal = (parseFloat(item.quantity) || 0) * (parseFloat(item.amount) || 0);
+
+        // A new invoice for the item, or the one already saved on it
+        let attachmentPath: string | null = null;
+        const itemUploaded = parseUploaded(data.get(`budget_item_upload_${i}`))[0];
+        const itemFile = data.get(`budget_item_file_${i}`) as File | null;
+        if (itemUploaded) {
+            attachmentPath = itemUploaded.url;
+        } else if (itemFile && typeof itemFile !== 'string' && itemFile.size > 0) {
+            attachmentPath = await uploadFile(itemFile, memoUuid);
+        } else if (item.attachment_path && previousPaths.has(item.attachment_path)) {
+            attachmentPath = item.attachment_path;
+        }
+
+        let finalDesc = item.description || '';
+        if (item.budget_category && !finalDesc.startsWith(`[${item.budget_category}]`)) {
+            finalDesc = finalDesc ? `[${item.budget_category}] ${finalDesc}` : `[${item.budget_category}]`;
+        }
+
+        await query(
+            `INSERT INTO memo_budget_items
+             (memo_id, name, description, quantity, amount, total, attachment_path, vendor_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            [memoId, item.name, finalDesc, item.quantity || 1, item.amount || 0, subtotal, attachmentPath, vendorIds[i]]
+        );
+    }
+}
 
 export async function createMemo(data: FormData, isDraft: boolean) {
     console.log('--- Starting createMemo action ---');
@@ -251,13 +398,6 @@ export async function createMemo(data: FormData, isDraft: boolean) {
     const priority = (data.get('priority') as string) || 'Medium';
     const memo_type = data.get('memo_type') as string;
     const expiry_date = data.get('expiry_date') as string;
-    const is_budget_memo = data.get('is_budget_memo') === 'true';
-    const year_id = data.get('year_id') as string;
-    const budget_category = data.get('budget_category') as string;
-    const other_category = data.get('other_category') as string;
-    const budget_items_raw = data.get('budget_items') as string;
-    const budget_items = budget_items_raw ? JSON.parse(budget_items_raw) : [];
-
     const recipient_ids = JSON.parse(data.get('recipient_ids') as string || '[]');
     const cc_ids = JSON.parse(data.get('cc_ids') as string || '[]');
     const bcc_ids = JSON.parse(data.get('bcc_ids') as string || '[]');
@@ -267,8 +407,10 @@ export async function createMemo(data: FormData, isDraft: boolean) {
     console.log(`createMemo: User ${userId} is creating a "${title}" memo (isDraft: ${isDraft})`);
 
     try {
-        // A memo may name one registered vendor (shared Staff Portal vendor list)
-        const vendorId = await resolveVendorId(data.get('vendor_id'));
+        // Check the requisition's vendors before anything is saved
+        for (const item of JSON.parse((data.get('budget_items') as string) || '[]')) {
+            await resolveVendorId(item?.vendor_id ?? null);
+        }
         const referenceNumber = await generateReferenceNumber(department);
         const status = isDraft ? 'Draft' : 'Line Manager Review';
         const uuid = crypto.randomUUID();
@@ -276,8 +418,8 @@ export async function createMemo(data: FormData, isDraft: boolean) {
         // 1. Insert Core Memo
         const result = await query(
             `INSERT INTO memos 
-             (uuid, reference_number, title, content, department, category, priority, memo_type, status, expiry_date, created_by, vendor_id) 
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             (uuid, reference_number, title, content, department, category, priority, memo_type, status, expiry_date, created_by) 
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
                 uuid,
                 referenceNumber,
@@ -289,54 +431,15 @@ export async function createMemo(data: FormData, isDraft: boolean) {
                 memo_type,
                 status,
                 expiry_date || null,
-                userId,
-                vendorId
+                userId
             ]
         ) as any;
 
         const memoId = result.insertId;
         console.log(`createMemo: Memo inserted with ID ${memoId}`);
 
-        // 2. Handle Budget Info
-        if (is_budget_memo) {
-            const itemCategories = Array.from(new Set(budget_items.map((i: any) => i.budget_category).filter(Boolean)));
-            const finalBudgetCategory = itemCategories.length > 0 ? itemCategories.join(', ') : budget_category;
-
-            await query(
-                `INSERT INTO memo_budget_info 
-                 (memo_id, year_id, budget_category, other_category) 
-                 VALUES (?, ?, ?, ?)`,
-                [memoId, year_id, finalBudgetCategory, other_category]
-            );
-
-            for (let i = 0; i < budget_items.length; i++) {
-                const item = budget_items[i];
-                const subtotal = (parseFloat(item.quantity) || 0) * (parseFloat(item.amount) || 0);
-                
-                // Handle item-specific attachment
-                let itemAttachmentPath = null;
-                const itemUploaded = parseUploaded(data.get(`budget_item_upload_${i}`))[0];
-                const itemFile = data.get(`budget_item_file_${i}`) as File;
-
-                if (itemUploaded) {
-                    itemAttachmentPath = itemUploaded.url;
-                } else if (itemFile && itemFile.size > 0) {
-                    itemAttachmentPath = await uploadFile(itemFile, uuid);
-                }
-
-                let finalDesc = item.description || '';
-                if (item.budget_category && !finalDesc.startsWith(`[${item.budget_category}]`)) {
-                    finalDesc = finalDesc ? `[${item.budget_category}] ${finalDesc}` : `[${item.budget_category}]`;
-                }
-
-                await query(
-                    `INSERT INTO memo_budget_items 
-                     (memo_id, name, description, quantity, amount, total, attachment_path) 
-                     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-                    [memoId, item.name, finalDesc, item.quantity || 1, item.amount || 0, subtotal, itemAttachmentPath]
-                );
-            }
-        }
+        // 2. Financial Requisition (items, each with its own vendor)
+        await saveRequisition(memoId, uuid, data);
 
         // 3. Handle Attachments (General)
         for (const uploaded of uploadedFiles) {
@@ -397,10 +500,7 @@ export async function createMemo(data: FormData, isDraft: boolean) {
                 );
 
                 await query('UPDATE memos SET status = "Line Manager Review" WHERE id = ?', [memoId]);
-                await query(
-                    'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-                    [managerId, memoId, `A new memo "${title}" requires your validation.`]
-                );
+                await createNotification(managerId, memoId, `A new memo "${title}" requires your validation.`);
                 
                 // Trigger email notification to the manager
                 await sendMemoNotificationEmail(memoId, 'SUBMITTED');
@@ -421,7 +521,7 @@ export async function createMemo(data: FormData, isDraft: boolean) {
     }
 }
 
-export async function approveMemo(memoId: number, approvalId: number, comments: string = '', sendToAccountant: boolean = false) {
+export async function approveMemo(memoId: number, approvalId: number, comments: string = '', sendToAccountant: boolean = false, finance?: AccountantSendInput) {
     const session = await auth();
     if (!session?.user) throw new Error('Unauthorized');
     comments = isCommentEmpty(comments) ? '' : sanitizeCommentHtml(comments);
@@ -438,6 +538,13 @@ export async function approveMemo(memoId: number, approvalId: number, comments: 
             if (!(await getAccountantUserId())) {
                 return { success: false, error: 'No Accountant is configured to receive this memo.' };
             }
+        }
+        // Checked before the approval is recorded, so a bad amount changes nothing
+        let accountantDetails: AccountantSendDetails | undefined;
+        if (sendToAccountant) {
+            const prepared = await prepareAccountantSend(memoId, finance);
+            if ('error' in prepared) return { success: false, error: prepared.error };
+            accountantDetails = prepared;
         }
 
         // Fetch step_order before modifying the record
@@ -462,7 +569,7 @@ export async function approveMemo(memoId: number, approvalId: number, comments: 
         );
 
         if (sendToAccountant) {
-            await sendMemoToAccountant(memoId, session.user.id!);
+            await sendMemoToAccountant(memoId, session.user.id!, accountantDetails);
             revalidatePath('/dashboard/accountant');
         }
 
@@ -488,25 +595,16 @@ export async function approveMemo(memoId: number, approvalId: number, comments: 
 
             const message = `${memoDetails[0].creator_name}'s memo "${memoDetails[0].title}" has been reviewed. Your final decision is required.`;
 
-            await query(
-                'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-                [nextSteps[0].approver_id, memoId, message]
-            );
+            await createNotification(nextSteps[0].approver_id, memoId, message);
 
             // Tell the creator which approval this was. A Line Manager's
             // approval (step 1) only validates the submission.
             if (sendToAccountant) {
                 const approverName = await getUserFullName(session.user.id!);
-                await query(
-                    'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-                    [creatorId, memoId, `${approverName} approved your memo "${memoTitle}" and sent it to the Accountant for processing.`]
-                );
+                await createNotification(creatorId, memoId, `${approverName} approved your memo "${memoTitle}" and sent it to the Accountant for processing.`);
                 await sendMemoNotificationEmail(memoId, 'SENT_TO_ACCOUNTANT', { approverName, stage: 'approver' });
             } else if (stepOrder === 1) {
-                await query(
-                    'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-                    [creatorId, memoId, `Your memo "${memoTitle}" has been validated by your Line Manager (not final approval) and is awaiting further approval.`]
-                );
+                await createNotification(creatorId, memoId, `Your memo "${memoTitle}" has been validated by your Line Manager (not final approval) and is awaiting further approval.`);
                 await sendMemoNotificationEmail(memoId, 'APPROVED_BY_LM');
             }
         } else {
@@ -524,10 +622,7 @@ export async function approveMemo(memoId: number, approvalId: number, comments: 
                 ? `Your memo "${memoTitle}" has received final approval and has been sent to its recipients.`
                 : `Your memo "${memoTitle}" has been validated by your Line Manager (not final approval) and sent to its recipients.`;
 
-            await query(
-                'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-                [creatorId, memoId, creatorMessage]
-            );
+            await createNotification(creatorId, memoId, creatorMessage);
 
             // Notify all recipients
             const recipients = await query('SELECT recipient_id FROM memo_recipients WHERE memo_id = ?', [memoId]) as any[];
@@ -549,10 +644,7 @@ export async function approveMemo(memoId: number, approvalId: number, comments: 
             // ------------------------------------------------
 
             for (const recipient of recipients) {
-                await query(
-                    'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-                    [recipient.recipient_id, memoId, `New internal memo: "${memo[0].title}" has been distributed.`]
-                );
+                await createNotification(recipient.recipient_id, memoId, `New internal memo: "${memo[0].title}" has been distributed.`);
             }
 
             // Trigger email notification for distribution
@@ -601,10 +693,7 @@ export async function rejectMemo(memoId: number, approvalId: number, comments?: 
         await query('UPDATE memos SET status = "Draft" WHERE id = ?', [memoId]);
 
         const memo = await query('SELECT created_by, title FROM memos WHERE id = ?', [memoId]) as any[];
-        await query(
-            'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-            [memo[0].created_by, memoId, `Your memo "${memo[0].title}" was rejected by the review committee.`]
-        );
+        await createNotification(memo[0].created_by, memoId, `Your memo "${memo[0].title}" was rejected by the review committee.`);
 
         // Trigger email notification for rejection
         await sendMemoNotificationEmail(memoId, 'REJECTED', { comments });
@@ -666,10 +755,7 @@ export async function acknowledgeMemo(memoId: number) {
             `, [session.user.id]) as any[];
             const actorName = userRows.length > 0 ? userRows[0].full_name : session.user.name;
 
-            await query(
-                'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-                [memo.created_by, memoId, `${actorName} has ${actionText} your memo "${memo.title}".`]
-            );
+            await createNotification(memo.created_by, memoId, `${actorName} has ${actionText} your memo "${memo.title}".`);
         }
 
         revalidatePath(`/dashboard/memos/${memoId}`);
@@ -1463,6 +1549,9 @@ export async function updateMemoRouting(
         connection.release();
     }
 
+    // Saved inside the transaction; the pop-up goes out only once it is committed
+    if (notification) pushNotification(notification.creatorId, memoId, notification.message);
+
     if (memoUuid) revalidatePath(`/dashboard/memos/${memoUuid}`);
     revalidatePath('/dashboard');
     revalidatePath('/dashboard/tasks');
@@ -1474,16 +1563,30 @@ export async function updateMemoRouting(
 // MEMO CONSULTATION / FORWARDING SYSTEM
 // ─────────────────────────────────────────────────────────────────────────────
 
+const MAX_CONSULTATION_RECIPIENTS = 20;
+
+async function insertConsultationFiles(conn: { execute: (sql: string, values: unknown[]) => Promise<unknown> }, consultationId: number, files: UploadedFile[], userId: number) {
+    for (const f of files) {
+        await conn.execute(
+            'INSERT INTO memo_consultation_attachments (consultation_id, file_url, file_name, file_size, mime_type, uploaded_by) VALUES (?, ?, ?, ?, ?, ?)',
+            [consultationId, f.url, f.name, f.size || null, f.type || null, userId]
+        );
+    }
+}
+
 /**
- * Forward a memo to someone for consultation/input.
+ * Forward a memo to one or more people for consultation/input.
+ * Each person gets their own consultation thread (one row each), so each can respond separately.
  * parentId = null means it's a fresh forward from an approver.
- * parentId = <id> means it's a response or sub-forward in an existing thread.
+ * parentId = <id> means it's a sub-forward in an existing thread.
+ * attachments: files already stored by uploadFilesDirect / uploadMemoReplyFiles.
  */
 export async function forwardMemoConsultation(
     memoId: number,
-    toUserId: number,
+    toUserIds: number | number[],
     message: string,
-    parentId: number | null = null
+    parentId: number | null = null,
+    attachments: UploadedFile[] = []
 ) {
     const session = await auth();
     if (!session?.user?.id) return { success: false, error: NOT_AUTHORIZED_MESSAGE };
@@ -1494,48 +1597,64 @@ export async function forwardMemoConsultation(
     message = sanitizeCommentHtml(message);
     if (message.length > 20000) return { success: false, error: 'This message is too long.' };
 
+    const recipients = [...new Set((Array.isArray(toUserIds) ? toUserIds : [toUserIds]).map(Number))]
+        .filter(n => Number.isInteger(n) && n > 0 && n !== fromUserId);
+    if (recipients.length === 0) return { success: false, error: 'Choose at least one person to forward the memo to.' };
+    if (recipients.length > MAX_CONSULTATION_RECIPIENTS) return { success: false, error: `You can forward to at most ${MAX_CONSULTATION_RECIPIENTS} people at once.` };
+
+    const files = cleanAttachmentList(attachments);
+    if (files === null) return { success: false, error: 'One of the attachments could not be read. Remove it and try again.' };
+    if (files.length > MAX_REPLY_ATTACHMENTS) return { success: false, error: `A message can carry at most ${MAX_REPLY_ATTACHMENTS} files.` };
+
     try {
-        const result = await query(
-            `INSERT INTO memo_consultations (memo_id, from_user_id, to_user_id, message, parent_id, type)
-             VALUES (?, ?, ?, ?, ?, 'Forward')`,
-            [memoId, fromUserId, toUserId, message, parentId]
-        ) as any;
-
-        const consultationId = result.insertId;
-
-        // Fetch memo title and sender name for notifications
-        const memoRows = await query(
-            `SELECT m.title, m.uuid, 
-                    COALESCE(CONCAT(hs.FirstName, ' ', IFNULL(CONCAT(hs.MiddleName, ' '), ''), hs.Surname), u.username) as sender_name 
-             FROM memos m 
-             JOIN memo_system_users u ON m.created_by = u.id 
-             LEFT JOIN hr_staff hs ON u.staff_id = hs.StaffID
-             WHERE m.id = ?`,
-            [memoId]
+        const active = await query(
+            `SELECT id FROM memo_system_users WHERE is_active = 1 AND id IN (${recipients.map(() => '?').join(',')})`,
+            recipients
         ) as any[];
+        if (active.length !== recipients.length) return { success: false, error: 'One of the people you chose is not an active user. Remove them and try again.' };
 
+        const consultationIds: number[] = [];
+        const connection = await pool.getConnection();
+        try {
+            await connection.beginTransaction();
+            for (const toUserId of recipients) {
+                const [result] = await connection.execute(
+                    `INSERT INTO memo_consultations (memo_id, from_user_id, to_user_id, message, parent_id, type)
+                     VALUES (?, ?, ?, ?, ?, 'Forward')`,
+                    [memoId, fromUserId, toUserId, message, parentId]
+                ) as any;
+                consultationIds.push(result.insertId);
+                await insertConsultationFiles(connection, result.insertId, files, fromUserId);
+            }
+            await connection.commit();
+        } catch (e) {
+            await connection.rollback();
+            throw e;
+        } finally {
+            connection.release();
+        }
+
+        const memoRows = await query('SELECT title FROM memos WHERE id = ?', [memoId]) as any[];
         if (memoRows.length > 0) {
-            const { title, sender_name } = memoRows[0];
-            await query(
-                'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-                [
-                    toUserId,
-                    memoId,
-                    `${session.user.name} has forwarded the memo "${title}" to you for your input. Please review and respond.`
-                ]
-            );
+            const fileNote = files.length > 0 ? ` (${files.length} attachment${files.length === 1 ? '' : 's'})` : '';
+            for (const toUserId of recipients) {
+                await createNotification(toUserId, memoId, `${session.user.name} has forwarded the memo "${memoRows[0].title}" to you for your input${fileNote}. Please review and respond.`);
+            }
         }
 
         await query(
             'INSERT INTO audit_logs (user_id, action, table_name, record_id, new_value) VALUES (?, ?, ?, ?, ?)',
-            [fromUserId, 'FORWARD_CONSULTATION', 'memo_consultations', consultationId,
-                JSON.stringify({ toUserId, parentId, preview: message.substring(0, 100) })]
+            [fromUserId, 'FORWARD_CONSULTATION', 'memo_consultations', consultationIds[0],
+                JSON.stringify({ toUserIds: recipients, consultationIds, parentId, attachments: files.map(f => f.name), preview: message.substring(0, 100) })]
         );
 
         revalidatePath(`/dashboard/memos/${memoId}`);
-        return { success: true, consultationId };
+        return { success: true, consultationId: consultationIds[0], consultationIds };
     } catch (error: any) {
         console.error('Forward consultation error:', error);
+        if (error?.code === 'ER_NO_SUCH_TABLE' && files.length > 0) {
+            return { success: false, error: 'Attachments on consultations are not enabled yet. Ask the administrator to run the latest migration.' };
+        }
         return { success: false, error: friendlyError(error, "We couldn't forward the memo. Please try again.") };
     }
 }
@@ -1548,7 +1667,8 @@ export async function respondToConsultation(
     memoId: number,
     parentId: number,
     toUserId: number,
-    message: string
+    message: string,
+    attachments: UploadedFile[] = []
 ) {
     const session = await auth();
     if (!session?.user?.id) return { success: false, error: NOT_AUTHORIZED_MESSAGE };
@@ -1559,23 +1679,34 @@ export async function respondToConsultation(
     message = sanitizeCommentHtml(message);
     if (message.length > 20000) return { success: false, error: 'This message is too long.' };
 
+    const files = cleanAttachmentList(attachments);
+    if (files === null) return { success: false, error: 'One of the attachments could not be read. Remove it and try again.' };
+    if (files.length > MAX_REPLY_ATTACHMENTS) return { success: false, error: `A message can carry at most ${MAX_REPLY_ATTACHMENTS} files.` };
+
     try {
-        const result = await query(
-            `INSERT INTO memo_consultations (memo_id, from_user_id, to_user_id, message, parent_id, type)
-             VALUES (?, ?, ?, ?, ?, 'Response')`,
-            [memoId, fromUserId, toUserId, message, parentId]
-        ) as any;
+        const connection = await pool.getConnection();
+        let result: any;
+        try {
+            await connection.beginTransaction();
+            [result] = await connection.execute(
+                `INSERT INTO memo_consultations (memo_id, from_user_id, to_user_id, message, parent_id, type)
+                 VALUES (?, ?, ?, ?, ?, 'Response')`,
+                [memoId, fromUserId, toUserId, message, parentId]
+            ) as any;
+            await insertConsultationFiles(connection, result.insertId, files, fromUserId);
+            await connection.commit();
+        } catch (e) {
+            await connection.rollback();
+            throw e;
+        } finally {
+            connection.release();
+        }
 
         const memoRows = await query('SELECT title FROM memos WHERE id = ?', [memoId]) as any[];
         if (memoRows.length > 0) {
-            await query(
-                'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-                [
-                    toUserId,
+            await createNotification(toUserId,
                     memoId,
-                    `${session.user.name} has responded to your consultation request on memo "${memoRows[0].title}".`
-                ]
-            );
+                    `${session.user.name} has responded to your consultation request on memo "${memoRows[0].title}".`);
         }
 
         revalidatePath(`/dashboard/memos/${memoId}`);
@@ -1605,7 +1736,28 @@ export async function getConsultations(memoId: number) {
              ORDER BY mc.created_at ASC`,
             [memoId]
         ) as any[];
-        return rows;
+        if (rows.length === 0) return rows;
+
+        let files: any[] = [];
+        try {
+            const ids = rows.map(r => r.id);
+            files = await query(
+                `SELECT id, consultation_id, file_url, file_name, file_size, mime_type
+                 FROM memo_consultation_attachments
+                 WHERE consultation_id IN (${ids.map(() => '?').join(',')})
+                 ORDER BY id ASC`,
+                ids
+            ) as any[];
+        } catch (error: any) {
+            // Attachments table not migrated yet: show the messages without files
+            if (error?.code !== 'ER_NO_SUCH_TABLE') throw error;
+        }
+        return rows.map(r => ({
+            ...r,
+            attachments: files
+                .filter(f => f.consultation_id === r.id)
+                .map(f => ({ id: f.id, url: f.file_url, name: f.file_name, size: Number(f.file_size) || 0, type: f.mime_type || '' })),
+        }));
     } catch (error: any) {
         console.error('Get consultations error:', error);
         return [];
@@ -1624,6 +1776,16 @@ export async function getConsultations(memoId: number) {
 
 const MAX_REPLY_HTML_LENGTH = 20000;
 const MAX_REPLY_RECIPIENTS = 50;
+const MAX_REPLY_ATTACHMENTS = 10;
+const MAX_REPLY_ATTACHMENT_BYTES = 50 * 1024 * 1024;
+
+export interface MemoReplyAttachment {
+    id: number;
+    url: string;
+    name: string;
+    size: number;
+    type: string;
+}
 
 export type ReplyRecipientType = 'To' | 'CC' | 'BCC';
 
@@ -1642,6 +1804,7 @@ export interface MemoReplyMessage {
     message: string;
     created_at: string;
     recipients: MemoReplyRecipient[];
+    attachments: MemoReplyAttachment[];
     /** true when the viewer received this reply and has not opened the memo since */
     unread: boolean;
 }
@@ -1655,6 +1818,64 @@ export interface PostMemoReplyInput {
     parentId?: number | null;
     /** 'forward' only changes the wording of notifications and the audit log */
     mode?: 'reply' | 'forward';
+    /** new files, already stored by uploadFilesDirect or uploadMemoReplyFiles */
+    attachments?: UploadedFile[];
+    /** attachments of the parent reply to pass on (forwarding) */
+    keepAttachmentIds?: number[];
+}
+
+/** Is this a file our own upload paths produced (upload server host, or /uploads/ on this server)? */
+function isOwnUploadUrl(url: string) {
+    if (url.startsWith('/uploads/') && !url.includes('..')) return true;
+    try {
+        const u = new URL(url);
+        return (u.protocol === 'https:' || u.protocol === 'http:') && attachmentHosts().has(u.host.toLowerCase());
+    } catch {
+        return false;
+    }
+}
+
+/** Checks attachment metadata sent by the browser; null when any entry is not acceptable. */
+function cleanAttachmentList(list: unknown): UploadedFile[] | null {
+    if (list == null) return [];
+    if (!Array.isArray(list)) return null;
+    const out: UploadedFile[] = [];
+    for (const f of list) {
+        if (!f || typeof f.url !== 'string' || typeof f.name !== 'string') return null;
+        if (!isOwnUploadUrl(f.url)) return null;
+        const size = Number(f.size) || 0;
+        if (size < 0 || size > MAX_REPLY_ATTACHMENT_BYTES) return null;
+        out.push({ url: f.url.slice(0, 500), name: f.name.slice(0, 255) || 'file', size, type: typeof f.type === 'string' ? f.type.slice(0, 120) : '' });
+    }
+    return out;
+}
+
+/**
+ * Stores reply attachments on the server when direct upload is not configured
+ * (the browser then sends the files here instead of to the upload server).
+ */
+export async function uploadMemoReplyFiles(memoId: number, data: FormData) {
+    const session = await auth();
+    if (!session?.user?.id) return { success: false as const, error: NOT_AUTHORIZED_MESSAGE };
+    const userId = parseInt(session.user.id);
+    const files = (data.getAll('files') as File[]).filter(f => f && typeof f !== 'string' && f.size > 0);
+    if (files.length === 0) return { success: true as const, files: [] as UploadedFile[] };
+    if (files.length > MAX_REPLY_ATTACHMENTS) return { success: false as const, error: `A reply can carry at most ${MAX_REPLY_ATTACHMENTS} files.` };
+    const big = files.find(f => f.size > MAX_REPLY_ATTACHMENT_BYTES);
+    if (big) return { success: false as const, error: `"${big.name}" is too large. Attachments must be under 50 MB.` };
+    try {
+        if (!(await isMemoParticipant(memoId, userId))) {
+            return { success: false as const, error: 'Only people involved in this memo can reply to it.' };
+        }
+        const stored: UploadedFile[] = [];
+        for (const file of files) {
+            stored.push({ url: await storeUploadedFile(file, `reply-${memoId}`), name: file.name, size: file.size, type: file.type });
+        }
+        return { success: true as const, files: stored };
+    } catch (error) {
+        console.error('uploadMemoReplyFiles error:', error);
+        return { success: false as const, error: friendlyError(error, "We couldn't upload the files. Please try again.") };
+    }
 }
 
 /** Is the user part of this memo's workflow (and therefore allowed to reply)? */
@@ -1722,6 +1943,19 @@ export async function getMemoReplies(memoId: number): Promise<MemoReplyMessage[]
             ORDER BY FIELD(rr.recipient_type, 'To', 'CC', 'BCC'), name ASC
         `, ids) as any[];
 
+        let files: any[] = [];
+        try {
+            files = await query(`
+                SELECT id, reply_id, file_url, file_name, file_size, mime_type
+                FROM memo_reply_attachments
+                WHERE reply_id IN (${ids.map(() => '?').join(',')})
+                ORDER BY id ASC
+            `, ids) as any[];
+        } catch (error: any) {
+            // Attachments table not migrated yet: show the replies without files
+            if (error?.code !== 'ER_NO_SUCH_TABLE') throw error;
+        }
+
         return replies.map(r => ({
             id: r.id,
             parent_id: r.parent_id ?? null,
@@ -1735,6 +1969,9 @@ export async function getMemoReplies(memoId: number): Promise<MemoReplyMessage[]
                 // BCC stays hidden from everyone except the author and the BCC'd person
                 .filter(x => x.recipient_type !== 'BCC' || r.author_id === userId || x.user_id === userId)
                 .map(x => ({ user_id: x.user_id, name: x.name, department: x.department, type: x.recipient_type })),
+            attachments: files
+                .filter(f => f.reply_id === r.id)
+                .map(f => ({ id: f.id, url: f.file_url, name: f.file_name, size: Number(f.file_size) || 0, type: f.mime_type || '' })),
         }));
     } catch (error: any) {
         // Tables not migrated yet: behave as "no replies" instead of breaking the memo page
@@ -1766,7 +2003,9 @@ export async function postMemoReply(memoId: number, input: PostMemoReplyInput) {
 
     const message = input?.message ?? '';
     const html = isCommentEmpty(message) ? '' : sanitizeCommentHtml(message);
-    if (!html) return { success: false, error: 'Write a reply before sending.' };
+    const hasFiles = (Array.isArray(input?.attachments) && input.attachments.length > 0)
+        || (Array.isArray(input?.keepAttachmentIds) && input.keepAttachmentIds.length > 0);
+    if (!html && !hasFiles) return { success: false, error: 'Write a reply or attach a file before sending.' };
     if (html.length > MAX_REPLY_HTML_LENGTH) return { success: false, error: 'This reply is too long.' };
 
     // One entry per person: To wins over CC, CC over BCC. You never send to yourself.
@@ -1780,6 +2019,14 @@ export async function postMemoReply(memoId: number, input: PostMemoReplyInput) {
 
     const mode = input.mode === 'forward' ? 'forward' : 'reply';
     const parentId = input.parentId ? Number(input.parentId) : null;
+
+    const newFiles = cleanAttachmentList(input.attachments);
+    if (newFiles === null) return { success: false, error: 'One of the attachments could not be read. Remove it and try again.' };
+    const keepIds = Array.isArray(input.keepAttachmentIds)
+        ? [...new Set(input.keepAttachmentIds.map(Number).filter(n => Number.isInteger(n) && n > 0))]
+        : [];
+    if (keepIds.length > 0 && parentId === null) return { success: false, error: 'Only attachments of the message being forwarded can be passed on.' };
+    if (newFiles.length + keepIds.length > MAX_REPLY_ATTACHMENTS) return { success: false, error: `A reply can carry at most ${MAX_REPLY_ATTACHMENTS} files.` };
 
     try {
         const memoRows = await query('SELECT id, uuid, title, status FROM memos WHERE id = ?', [memoId]) as any[];
@@ -1799,6 +2046,17 @@ export async function postMemoReply(memoId: number, input: PostMemoReplyInput) {
                 WHERE mr.id = ? AND mr.memo_id = ? AND (mr.author_id = ? OR rr.user_id IS NOT NULL)
             `, [userId, parentId, memoId, userId]) as any[];
             if (parent.length === 0) return { success: false, error: 'The message you are replying to was not found.' };
+        }
+
+        // Files passed on from the parent reply (which the user can see, checked above)
+        let keptFiles: any[] = [];
+        if (keepIds.length > 0) {
+            keptFiles = await query(`
+                SELECT file_url, file_name, file_size, mime_type, uploaded_by
+                FROM memo_reply_attachments
+                WHERE reply_id = ? AND id IN (${keepIds.map(() => '?').join(',')})
+            `, [parentId, ...keepIds]) as any[];
+            if (keptFiles.length !== keepIds.length) return { success: false, error: 'One of the forwarded attachments was not found.' };
         }
 
         const recipientIds = [...typeByUser.keys()];
@@ -1825,6 +2083,18 @@ export async function postMemoReply(memoId: number, input: PostMemoReplyInput) {
                     [replyId, id, type]
                 );
             }
+            for (const f of keptFiles) {
+                await connection.execute(
+                    'INSERT INTO memo_reply_attachments (reply_id, file_url, file_name, file_size, mime_type, uploaded_by) VALUES (?, ?, ?, ?, ?, ?)',
+                    [replyId, f.file_url, f.file_name, f.file_size, f.mime_type, f.uploaded_by]
+                );
+            }
+            for (const f of newFiles) {
+                await connection.execute(
+                    'INSERT INTO memo_reply_attachments (reply_id, file_url, file_name, file_size, mime_type, uploaded_by) VALUES (?, ?, ?, ?, ?, ?)',
+                    [replyId, f.url, f.name, f.size || null, f.type || null, userId]
+                );
+            }
             await connection.commit();
         } catch (e) {
             await connection.rollback();
@@ -1835,11 +2105,10 @@ export async function postMemoReply(memoId: number, input: PostMemoReplyInput) {
 
         const authorName = await getUserFullName(userId);
         const verb = mode === 'forward' ? 'forwarded a reply on' : 'replied on';
+        const fileCount = newFiles.length + keptFiles.length;
+        const fileNote = fileCount > 0 ? ` (${fileCount} attachment${fileCount === 1 ? '' : 's'})` : '';
         for (const id of recipientIds) {
-            await query(
-                'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-                [id, memoId, `${authorName} ${verb} the memo "${memo.title}" and included you.`]
-            );
+            await createNotification(id, memoId, `${authorName} ${verb} the memo "${memo.title}" and included you.${fileNote}`);
         }
 
         const namesOf = (type: ReplyRecipientType) => recipientIds.filter(id => typeByUser.get(id) === type).map(id => nameById.get(id));
@@ -1847,7 +2116,8 @@ export async function postMemoReply(memoId: number, input: PostMemoReplyInput) {
             'INSERT INTO audit_logs (user_id, action, table_name, record_id, new_value) VALUES (?, ?, ?, ?, ?)',
             [userId, mode === 'forward' ? 'FORWARD_MEMO_REPLY' : 'MEMO_REPLY', 'memo_replies', replyId,
                 // BCC names are left out of the audit trail on purpose; only the count is kept
-                JSON.stringify({ memoId, parentId, to: namesOf('To'), cc: namesOf('CC'), bccCount: namesOf('BCC').length })]
+                JSON.stringify({ memoId, parentId, to: namesOf('To'), cc: namesOf('CC'), bccCount: namesOf('BCC').length,
+                    attachments: [...keptFiles.map(f => f.file_name), ...newFiles.map(f => f.name)] })]
         );
 
         revalidatePath(`/dashboard/memos/${memo.uuid}`);
@@ -1889,50 +2159,7 @@ export async function searchUsersForConsultation(searchTerm: string) {
 }
 
 async function uploadFile(file: File, uuid: string): Promise<string> {
-    const uploadDir = path.join(process.cwd(), 'public', 'uploads');
-    const uploadApiUrl = process.env.UPLOAD_API_URL || process.env.NEXT_PUBLIC_UPLOAD_API_URL;
-    const uploadSecretToken = process.env.UPLOAD_SECRET_TOKEN || process.env.MEMO_UPLOAD_SECRET;
-
-    try { await mkdir(uploadDir, { recursive: true }); } catch (e) { }
-
-    let filePath = '';
-
-    // Try remote upload
-    if (uploadApiUrl && uploadSecretToken) {
-        try {
-            const formData = new FormData();
-            formData.append('file', file as File);
-
-            const response = await fetch(uploadApiUrl, {
-                method: 'POST',
-                headers: {
-                    'Authorization': `Bearer ${uploadSecretToken}`
-                },
-                body: formData
-            });
-
-            if (response.ok) {
-                const result = await response.json();
-                if (result.success && result.file && result.file.url) {
-                    filePath = result.file.url;
-                }
-            } else {
-                console.error(`Upload failed for ${(file as File).name}: HTTP ${response.status}`);
-            }
-        } catch (e) {
-            console.error('External upload error:', e);
-        }
-    }
-
-    // Fallback to local
-    if (!filePath) {
-        const buffer = Buffer.from(await (file as File).arrayBuffer());
-        const fileName = `${uuid}-${Date.now()}-${(file as File).name.replace(/\s+/g, '_')}`;
-        filePath = `/uploads/${fileName}`;
-        await writeFile(path.join(uploadDir, fileName), buffer);
-    }
-
-    return filePath;
+    return storeUploadedFile(file, uuid);
 }
 
 export async function getSidebarCounts() {
@@ -1973,9 +2200,27 @@ export async function getSidebarCounts() {
                     : '0'} AS unread_replies
         `;
         const params = [userId, userId, userId, userId, userId, userId, userId, userId, userId, userId];
+        // Imprest counts run alongside (not inside) the main query, so a database without the
+        // imprest review migration only loses these two badges.
+        //  - imprest_review: entries waiting for the Accountant (someone else's spending)
+        //  - imprest_rejected: this user's entries the Accountant sent back for correction
+        const imprestSql = `
+            SELECT
+                (SELECT COUNT(*) FROM memo_imprest_expenses e JOIN memo_imprests i ON i.id = e.imprest_id
+                  WHERE e.status = 'Pending' AND i.holder_id <> ?) AS imprest_review,
+                (SELECT COUNT(*) FROM memo_imprest_expenses e JOIN memo_imprests i ON i.id = e.imprest_id
+                  WHERE e.status = 'Rejected' AND i.holder_id = ?) AS imprest_rejected
+        `;
         // Reply tables may not be migrated yet on an older database
-        const rows = await query(countsSql(true), [...params, userId])
-            .catch(() => query(countsSql(false), params)) as any[];
+        const [rows, imprestRows] = await Promise.all([
+            query(countsSql(true), [...params, userId])
+                .catch(() => query(countsSql(false), params)) as Promise<any[]>,
+            (query(imprestSql, [userId, userId]) as Promise<any[]>).catch(() => [] as any[]),
+        ]);
+        const roles: string[] = (session.user as any).role || [];
+        const reviewsImprest = roles.includes('Accountant') || roles.includes('Administrator')
+            || String(session.user.email || '').toLowerCase().includes('chidi.ojiako');
+        const ic = imprestRows[0] || {};
         const c = rows[0] || {};
         const num = (v: unknown) => Number(v) || 0;
         const pendingApprovals = { count: num(c.pending_approvals) };
@@ -1996,11 +2241,13 @@ export async function getSidebarCounts() {
             actions,
             sent: sentCount?.count || 0,
             drafts: draftsCount?.count || 0,
-            accountant_queue: accountantQueue?.count || 0
+            accountant_queue: accountantQueue?.count || 0,
+            imprest_review: reviewsImprest ? num(ic.imprest_review) : 0,
+            imprest_rejected: num(ic.imprest_rejected),
         };
     } catch (e) {
         console.error('getSidebarCounts error:', e);
-        return { inbox: 0, important: 0, actions: 0, sent: 0, drafts: 0, accountant_queue: 0 };
+        return { inbox: 0, important: 0, actions: 0, sent: 0, drafts: 0, accountant_queue: 0, imprest_review: 0, imprest_rejected: 0 };
     }
 }
 
@@ -2046,7 +2293,7 @@ export async function updateDraftMemo(memoId: number, data: FormData, submitNow:
 
     try {
         const rows = await query(
-            `SELECT id, uuid, vendor_id FROM memos WHERE id = ? AND created_by = ? AND status = 'Draft' LIMIT 1`,
+            `SELECT id, uuid FROM memos WHERE id = ? AND created_by = ? AND status = 'Draft' LIMIT 1`,
             [memoId, userId]
         ) as any[];
 
@@ -2056,19 +2303,18 @@ export async function updateDraftMemo(memoId: number, data: FormData, submitNow:
         const title         = data.get('title') as string;
         const content       = data.get('content') as string;
         const department    = data.get('department') as string;
-        const category      = data.get('category') as string;
+        let   category      = data.get('category') as string;
+        const custom_cat    = data.get('custom_category') as string;
+        if (category === 'Others' && custom_cat) category = custom_cat;
         const priority      = data.get('priority') as string;
         const memo_type     = data.get('memo_type') as string;
         const expiry_date   = data.get('expiry_date') as string || null;
-        const is_budget     = data.get('is_budget_memo') === 'true';
-        // A vendor deactivated after it was linked may stay; new links must be active
-        const vendorId      = await resolveVendorId(data.get('vendor_id'), rows[0].vendor_id);
 
         // Update core memo
         await query(
-            `UPDATE memos SET title=?, content=?, department=?, category=?, priority=?, memo_type=?, expiry_date=?, vendor_id=?, updated_at=NOW()
+            `UPDATE memos SET title=?, content=?, department=?, category=?, priority=?, memo_type=?, expiry_date=?, updated_at=NOW()
              WHERE id = ?`,
-            [title, content, department, category, priority, memo_type, expiry_date, vendorId, memoId]
+            [title, content, department, category, priority, memo_type, expiry_date, memoId]
         );
 
         // Refresh recipients
@@ -2089,33 +2335,11 @@ export async function updateDraftMemo(memoId: number, data: FormData, submitNow:
             );
         }
 
-        // Budget info refresh
-        await query(`DELETE FROM memo_budget_info  WHERE memo_id = ?`, [memoId]);
-        await query(`DELETE FROM memo_budget_items WHERE memo_id = ?`, [memoId]);
-        if (is_budget) {
-            const year_id         = data.get('year_id') as string;
-            const budget_category = data.get('budget_category') as string;
-            const other_category  = data.get('other_category') as string;
-            const budgetItems     = JSON.parse(data.get('budget_items') as string || '[]');
-            const itemCategories  = Array.from(new Set(budgetItems.map((i: any) => i.budget_category).filter(Boolean)));
-            const finalBudgetCategory = itemCategories.length > 0 ? itemCategories.join(', ') : budget_category;
+        // Financial Requisition refresh
+        await saveRequisition(memoId, uuid, data);
 
-            await query(
-                `INSERT INTO memo_budget_info (memo_id, year_id, budget_category, other_category) VALUES (?, ?, ?, ?)`,
-                [memoId, year_id, finalBudgetCategory, other_category]
-            );
-            for (const item of budgetItems) {
-                const subtotal = (item.quantity || 1) * (item.amount || 0);
-                let finalDesc = item.description || '';
-                if (item.budget_category && !finalDesc.startsWith(`[${item.budget_category}]`)) {
-                    finalDesc = finalDesc ? `[${item.budget_category}] ${finalDesc}` : `[${item.budget_category}]`;
-                }
-                await query(
-                    `INSERT INTO memo_budget_items (memo_id, name, description, quantity, amount, total) VALUES (?, ?, ?, ?, ?, ?)`,
-                    [memoId, item.name, finalDesc, item.quantity || 1, item.amount || 0, subtotal]
-                );
-            }
-        }
+        // Attachments (remove existing / add new)
+        await applyAttachmentChanges(memoId, uuid, data, userId);
 
         if (submitNow) {
             // Route the memo for approval just like createMemo does
@@ -2130,10 +2354,7 @@ export async function updateDraftMemo(memoId: number, data: FormData, submitNow:
                     [memoId, managerId, 1, 'Pending']
                 );
                 await query('UPDATE memos SET status = "Line Manager Review" WHERE id = ?', [memoId]);
-                await query(
-                    'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-                    [managerId, memoId, `A new memo "${title}" requires your validation.`]
-                );
+                await createNotification(managerId, memoId, `A new memo "${title}" requires your validation.`);
 
                 // Trigger email notification to the manager
                 await sendMemoNotificationEmail(memoId, 'SUBMITTED');
@@ -2165,7 +2386,7 @@ export async function updateRejectedMemo(memoId: number, data: FormData, submitN
     try {
         // 1. Verify memo belongs to user and is in Draft status
         const rows = await query(
-            `SELECT id, uuid, title, vendor_id FROM memos WHERE id = ? AND created_by = ? AND status = 'Draft' LIMIT 1`,
+            `SELECT id, uuid, title FROM memos WHERE id = ? AND created_by = ? AND status = 'Draft' LIMIT 1`,
             [memoId, userId]
         ) as any[];
         if (rows.length === 0) return { success: false, error: 'Memo not found or not in Draft status.' };
@@ -2189,15 +2410,12 @@ export async function updateRejectedMemo(memoId: number, data: FormData, submitN
         const priority    = data.get('priority') as string;
         const memo_type   = data.get('memo_type') as string;
         const expiry_date = data.get('expiry_date') as string || null;
-        const is_budget   = data.get('is_budget_memo') === 'true';
-        // A vendor deactivated after it was linked may stay; new links must be active
-        const vendorId    = await resolveVendorId(data.get('vendor_id'), rows[0].vendor_id);
 
         // 3. Update core memo fields
         await query(
-            `UPDATE memos SET title=?, content=?, department=?, category=?, priority=?, memo_type=?, expiry_date=?, vendor_id=?, updated_at=NOW()
+            `UPDATE memos SET title=?, content=?, department=?, category=?, priority=?, memo_type=?, expiry_date=?, updated_at=NOW()
              WHERE id = ?`,
-            [title, content, department, category, priority, memo_type, expiry_date, vendorId, memoId]
+            [title, content, department, category, priority, memo_type, expiry_date, memoId]
         );
 
         // 4. Refresh recipients
@@ -2217,33 +2435,8 @@ export async function updateRejectedMemo(memoId: number, data: FormData, submitN
             );
         }
 
-        // 5. Refresh budget info
-        await query(`DELETE FROM memo_budget_info  WHERE memo_id = ?`, [memoId]);
-        await query(`DELETE FROM memo_budget_items WHERE memo_id = ?`, [memoId]);
-        if (is_budget) {
-            const year_id         = data.get('year_id') as string;
-            const budget_category = data.get('budget_category') as string;
-            const other_category  = data.get('other_category') as string;
-            const budgetItems     = JSON.parse(data.get('budget_items') as string || '[]');
-            const itemCategories  = Array.from(new Set(budgetItems.map((i: any) => i.budget_category).filter(Boolean)));
-            const finalBudgetCategory = itemCategories.length > 0 ? itemCategories.join(', ') : budget_category;
-
-            await query(
-                `INSERT INTO memo_budget_info (memo_id, year_id, budget_category, other_category) VALUES (?, ?, ?, ?)`,
-                [memoId, year_id, finalBudgetCategory, other_category]
-            );
-            for (const item of budgetItems) {
-                const subtotal = (item.quantity || 1) * (item.amount || 0);
-                let finalDesc = item.description || '';
-                if (item.budget_category && !finalDesc.startsWith(`[${item.budget_category}]`)) {
-                    finalDesc = finalDesc ? `[${item.budget_category}] ${finalDesc}` : `[${item.budget_category}]`;
-                }
-                await query(
-                    `INSERT INTO memo_budget_items (memo_id, name, description, quantity, amount, total) VALUES (?, ?, ?, ?, ?, ?)`,
-                    [memoId, item.name, finalDesc, item.quantity || 1, item.amount || 0, subtotal]
-                );
-            }
-        }
+        // 5. Refresh the Financial Requisition
+        await saveRequisition(memoId, uuid, data);
 
         // 6. Attachments (remove existing / add new)
         await applyAttachmentChanges(memoId, uuid, data, userId);
@@ -2264,10 +2457,7 @@ export async function updateRejectedMemo(memoId: number, data: FormData, submitN
                     [memoId, managerId, 1, 'Pending']
                 );
                 await query('UPDATE memos SET status = "Line Manager Review" WHERE id = ?', [memoId]);
-                await query(
-                    'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-                    [managerId, memoId, `The revised memo "${title}" has been resubmitted for your review.`]
-                );
+                await createNotification(managerId, memoId, `The revised memo "${title}" has been resubmitted for your review.`);
 
                 // Trigger email notification to the manager for resubmission
                 await sendMemoNotificationEmail(memoId, 'RESUBMITTED');
@@ -2371,10 +2561,7 @@ export async function reviseMemoContent(memoId: number, data: FormData) {
         notifyIds.delete(userId);
 
         for (const id of notifyIds) {
-            await query(
-                'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-                [id, memoId, `${session.user.name} has updated the memo "${title}" in response to the input requested.`]
-            );
+            await createNotification(id, memoId, `${session.user.name} has updated the memo "${title}" in response to the input requested.`);
         }
 
         revalidatePath(`/dashboard/memos/${memo.uuid}`);
@@ -2523,14 +2710,9 @@ export async function addAttachmentToMemo(memoId: number, data: FormData) {
 
         const fileNames = addedFiles.map(f => f.name).join(', ');
         for (const targetId of notifyUserIds) {
-            await query(
-                'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-                [
-                    targetId,
+            await createNotification(targetId,
                     memoId,
-                    `${userName} (${userRole}) attached ${addedFiles.length} document(s) (${fileNames}) to memo "${memo.title}".`
-                ]
-            );
+                    `${userName} (${userRole}) attached ${addedFiles.length} document(s) (${fileNames}) to memo "${memo.title}".`);
         }
 
         revalidatePath(`/dashboard/memos/${memo.uuid}`);
@@ -2588,8 +2770,11 @@ export async function getAccountantFinanceMemos(statusFilter?: string) {
                 v.account_number as vendor_account_number, v.is_active as vendor_is_active,
                 (SELECT COALESCE(SUM(p.amount), 0) FROM memo_finance_payments p WHERE p.processing_id = fp.id) as paid_amount,
                 (SELECT JSON_ARRAYAGG(JSON_OBJECT('id', p.id, 'amount', p.amount, 'voucher_number', p.voucher_number,
-                                                  'payment_note', p.payment_note, 'paid_at', p.paid_at))
-                   FROM memo_finance_payments p WHERE p.processing_id = fp.id) as payments_json,
+                                                  'payment_note', p.payment_note, 'paid_at', p.paid_at,
+                                                  'vendor_id', p.vendor_id, 'payee_name', COALESCE(p.payee_name, pv.vendor_name)))
+                   FROM memo_finance_payments p
+                   LEFT JOIN inventory_vendor pv ON pv.vendor_id = p.vendor_id
+                  WHERE p.processing_id = fp.id) as payments_json,
                 fp.bank_name,
                 fp.account_name,
                 fp.account_number,
@@ -2617,11 +2802,48 @@ export async function getAccountantFinanceMemos(statusFilter?: string) {
             LEFT JOIN hr_staff hs ON u.staff_id = hs.StaffID
             LEFT JOIN hr_designation hd ON hs.DesignationID = hd.EntryID
             LEFT JOIN memo_budget_info bi ON m.id = bi.memo_id
-            -- The vendor Finance chose, else the vendor named on the memo
-            LEFT JOIN inventory_vendor v ON v.vendor_id = COALESCE(fp.vendor_id, m.vendor_id)
+            -- The payee Finance last chose, else the first vendor on the requisition items,
+            -- else (older memos) the vendor named on the memo
+            LEFT JOIN inventory_vendor v ON v.vendor_id = COALESCE(
+                fp.vendor_id,
+                (SELECT bv.vendor_id FROM memo_budget_items bv WHERE bv.memo_id = m.id AND bv.vendor_id IS NOT NULL ORDER BY bv.id LIMIT 1),
+                m.vendor_id)
             ${whereClause}
             ORDER BY fp.created_at DESC
         `, params) as any[];
+
+        // Amount requested from each vendor on the requisition items (a memo may pay several vendors)
+        const memoIds = memos.map(m => Number(m.memo_id));
+        const vendorRows = memoIds.length === 0 ? [] : await (query(`
+            SELECT bi.memo_id, bi.vendor_id, v.vendor_name, v.email_address, v.phone_number, v.address,
+                   v.bank_name, v.account_name, v.account_number, v.is_active,
+                   SUM(bi.total) AS requested, COUNT(*) AS item_count
+            FROM memo_budget_items bi
+            LEFT JOIN inventory_vendor v ON v.vendor_id = bi.vendor_id
+            WHERE bi.memo_id IN (${memoIds.map(() => '?').join(',')})
+            GROUP BY bi.memo_id, bi.vendor_id, v.vendor_name, v.email_address, v.phone_number, v.address,
+                     v.bank_name, v.account_name, v.account_number, v.is_active
+            ORDER BY MIN(bi.id)
+        `, memoIds) as Promise<any[]>).catch(() => [] as any[]);
+        const vendorsByMemo = new Map<number, any[]>();
+        for (const r of vendorRows) {
+            const list = vendorsByMemo.get(Number(r.memo_id)) ?? [];
+            list.push({
+                vendor_id: r.vendor_id === null ? null : Number(r.vendor_id),
+                vendor_name: r.vendor_name ?? null,
+                email: r.email_address ?? null,
+                phone: r.phone_number ?? null,
+                address: r.address ?? null,
+                bank_name: r.bank_name ?? null,
+                account_name: r.account_name ?? null,
+                account_number: r.account_number ?? null,
+                is_active: r.is_active === null ? true : Boolean(Number(r.is_active)),
+                requested: Number(r.requested) || 0,
+                item_count: Number(r.item_count) || 0,
+            });
+            vendorsByMemo.set(Number(r.memo_id), list);
+        }
+        for (const m of memos) m.item_vendors = vendorsByMemo.get(Number(m.memo_id)) ?? [];
 
         // Imprest flags, fetched separately so the queue still loads before the imprest migration
         const imprestRows = await (query(`
@@ -2632,6 +2854,26 @@ export async function getAccountantFinanceMemos(statusFilter?: string) {
         for (const m of memos) {
             m.is_imprest = imprestByProcessing.has(Number(m.processing_id));
             m.imprest_expense_count = imprestByProcessing.get(Number(m.processing_id)) ?? 0;
+        }
+
+        // What the approver approved when sending it (fetched separately so the queue
+        // still loads before migrations/20261214_finance_approved_amount.sql)
+        const approvalRows = await (query(`
+            SELECT fp.id AS processing_id, fp.requested_amount, fp.approved_amount, fp.approval_remark, fp.sent_at,
+                   COALESCE(CONCAT(hs.FirstName, ' ', hs.Surname), u.username) AS sent_by_name
+            FROM memo_finance_processing fp
+            LEFT JOIN memo_system_users u ON u.id = fp.sent_by
+            LEFT JOIN hr_staff hs ON hs.StaffID = u.staff_id
+            WHERE fp.approved_amount IS NOT NULL OR fp.approval_remark IS NOT NULL
+        `) as Promise<any[]>).catch(() => [] as any[]);
+        const approvalByProcessing = new Map(approvalRows.map(r => [Number(r.processing_id), r]));
+        for (const m of memos) {
+            const a = approvalByProcessing.get(Number(m.processing_id));
+            m.requested_amount = a?.requested_amount ?? null;
+            m.approved_amount = a?.approved_amount ?? null;
+            m.approval_remark = a?.approval_remark ?? null;
+            m.approval_sent_by = a?.sent_by_name ?? null;
+            m.approval_sent_at = a?.sent_at ?? null;
         }
 
         return { success: true, memos };
@@ -2764,8 +3006,18 @@ export async function updateFinanceMemoProcessingStatus(processingId: number, in
         }
         record = rows[0];
 
-        // Registered vendor being paid. One deactivated after it was linked may stay linked.
-        const vendorId = await resolveVendorId(input.payee?.vendorId ?? null, record.vendor_id);
+        // Registered vendor being paid. One deactivated after it was linked (as the payee or
+        // on a requisition item of this memo) may still be paid.
+        const requestedVendorId = Number(input.payee?.vendorId) || null;
+        let knownVendorId: number | null = record.vendor_id;
+        if (requestedVendorId && requestedVendorId !== Number(record.vendor_id)) {
+            const [itemVendorRows] = await connection.execute(
+                'SELECT 1 FROM memo_budget_items WHERE memo_id = ? AND vendor_id = ? LIMIT 1',
+                [record.memo_id, requestedVendorId]
+            ) as any[];
+            if (itemVendorRows.length > 0) knownVendorId = requestedVendorId;
+        }
+        const vendorId = await resolveVendorId(requestedVendorId, knownVendorId);
 
         const [paidRows] = await connection.execute(
             'SELECT COALESCE(SUM(amount), 0) AS paid FROM memo_finance_payments WHERE processing_id = ?',
@@ -2801,8 +3053,9 @@ export async function updateFinanceMemoProcessingStatus(processingId: number, in
         if (paying) {
             newVoucher = await nextVoucherNumber(connection);
             await connection.execute(
-                'INSERT INTO memo_finance_payments (processing_id, amount, voucher_number, payment_note, recorded_by) VALUES (?, ?, ?, ?, ?)',
-                [processingId, koboToNaira(payKobo!), newVoucher, paymentNote || null, userId]
+                // Each voucher records who it pays: a memo may pay several vendors
+                'INSERT INTO memo_finance_payments (processing_id, vendor_id, payee_name, amount, voucher_number, payment_note, recorded_by) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                [processingId, vendorId, payeeName || null, koboToNaira(payKobo!), newVoucher, paymentNote || null, userId]
             );
         }
 
@@ -2870,7 +3123,7 @@ export async function updateFinanceMemoProcessingStatus(processingId: number, in
         // Notify creator
         let message = `Financial processing for your memo "${record.title}" is now: ${finalStatus}.`;
         if (paying) {
-            message += ` ${formatNaira(payKobo!)} was paid (Payment Voucher ${newVoucher}).`;
+            message += ` ${formatNaira(payKobo!)} was paid${payeeName ? ` to ${payeeName}` : ''} (Payment Voucher ${newVoucher}).`;
             if (effectiveTotal - paidKobo > 0) message += ` ${formatNaira(effectiveTotal - paidKobo)} is left to be settled later.`;
         }
         if (imprestMarked) {
@@ -2911,6 +3164,7 @@ export async function updateFinanceMemoProcessingStatus(processingId: number, in
         }
 
         await connection.commit();
+        pushNotification(record.created_by, record.memo_id, message);
 
         revalidatePath('/dashboard/accountant');
         revalidatePath('/dashboard/vendors');

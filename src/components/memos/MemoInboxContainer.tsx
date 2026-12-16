@@ -28,6 +28,7 @@ import {
     Landmark
 } from 'lucide-react';
 import { memoPreview } from '@/lib/memo-preview';
+import { saveMemoList } from '@/lib/memo-pager';
 import { cn, formatDate } from '@/lib/utils';
 import { deleteDraftMemo } from '@/lib/actions';
 import toast from 'react-hot-toast';
@@ -151,6 +152,17 @@ export default function MemoInboxContainer({ memos, initialFolder = 'inbox', isA
             return true;
         });
     }, [memos, folder, tab, search, starredIds]);
+
+    // Opens a memo and remembers this list (as shown) for Previous / Next on the memo page
+    const memoHref = (memo: any) => folder === 'drafts' ? `/dashboard/memos/${memo.uuid}/edit` : `/dashboard/memos/${memo.uuid}`;
+    const openMemo = (href: string) => {
+        saveMemoList({
+            listUrl: `/dashboard/tasks?folder=${encodeURIComponent(folder)}`,
+            listLabel: FOLDER_TITLES[folder] ?? 'Inbox',
+            hrefs: filteredMemos.map(memoHref),
+        });
+        router.push(href);
+    };
 
     // Calculate unread counts under each tab for Inbox
     const tabCounts = useMemo(() => {
@@ -349,7 +361,7 @@ export default function MemoInboxContainer({ memos, initialFolder = 'inbox', isA
                             return (
                                 <div
                                     key={`${memo.folder}-${memo.id}-${memo.step_order ?? ''}`}
-                                    onClick={() => router.push(folder === 'drafts' ? `/dashboard/memos/${memo.uuid}/edit` : `/dashboard/memos/${memo.uuid}`)}
+                                    onClick={() => openMemo(memoHref(memo))}
                                     className={cn(
                                         "flex items-center gap-4 px-6 py-4 hover:bg-slate-50 transition-all cursor-pointer relative group",
                                         memo.is_unread ? "bg-blue-50/20 border-l-4 border-l-blue-600" : "bg-white"
@@ -475,7 +487,7 @@ export default function MemoInboxContainer({ memos, initialFolder = 'inbox', isA
                                                     onClick={(e) => {
                                                         e.preventDefault();
                                                         e.stopPropagation();
-                                                        router.push(`/dashboard/memos/${memo.uuid}/edit`);
+                                                        openMemo(`/dashboard/memos/${memo.uuid}/edit`);
                                                     }}
                                                     className="w-7 h-7 bg-blue-50 border border-blue-100 hover:bg-blue-600 hover:text-white rounded-lg flex items-center justify-center text-blue-600 transition-all shadow-sm"
                                                 >
@@ -498,7 +510,7 @@ export default function MemoInboxContainer({ memos, initialFolder = 'inbox', isA
                                             <button
                                                 type="button"
                                                 title="Open Memo"
-                                                onClick={() => router.push(`/dashboard/memos/${memo.uuid}`)}
+                                                onClick={(e) => { e.stopPropagation(); openMemo(`/dashboard/memos/${memo.uuid}`); }}
                                                 className="w-7 h-7 bg-blue-50 border border-blue-100 hover:bg-blue-600 hover:text-white rounded-lg flex items-center justify-center text-blue-600 transition-all shadow-sm"
                                             >
                                                 <ArrowRight size={13} />

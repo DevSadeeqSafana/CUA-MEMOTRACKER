@@ -1,5 +1,6 @@
 export const dynamic = 'force-dynamic';
 
+import { redirect } from 'next/navigation';
 import { auth } from '@/auth';
 import { Building2 } from 'lucide-react';
 import { canManageVendors, listVendorRecords } from '@/lib/vendor-data';
@@ -18,9 +19,10 @@ export default async function VendorsPage({
 }) {
     const session = await auth();
     if (!session?.user) return null;
+    // The vendor list sits under Finance Manager; staff still pick vendors on the memo form
+    if (!canViewFinanceReports(session)) redirect('/dashboard');
 
     const manager = canManageVendors(session);
-    const seesMoney = canViewFinanceReports(session);
     const sp = await searchParams;
     const search = (sp.q || '').slice(0, 100);
     // Only Finance sees deactivated vendors
@@ -28,11 +30,11 @@ export default async function VendorsPage({
 
     const [vendors, report] = await Promise.all([
         listVendorRecords({ search, status }),
-        seesMoney ? getFinanceReport() : Promise.resolve(null),
+        getFinanceReport(),
     ]);
 
     const totals: Record<number, VendorTotals> = {};
-    for (const row of report?.byVendor ?? []) {
+    for (const row of report.byVendor ?? []) {
         if (row.vendorId) totals[row.vendorId] = { memos: row.memos, expected: row.expected, paid: row.paid, outstanding: row.outstanding };
     }
 
@@ -55,7 +57,7 @@ export default async function VendorsPage({
 
             <VendorDirectory
                 vendors={vendors}
-                totals={seesMoney ? totals : null}
+                totals={totals}
                 canManage={manager}
                 search={search}
                 status={status}

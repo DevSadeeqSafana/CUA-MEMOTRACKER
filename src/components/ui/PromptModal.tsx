@@ -57,7 +57,7 @@ export default function PromptModal({
     const modalContent = (
         <div className="fixed inset-0 z-[9999] flex items-center justify-center p-6 animate-in fade-in duration-300">
             <div className="fixed inset-0 bg-[#0b2a5b]/40 backdrop-blur-sm" onClick={onClose} />
-            <div className={cn("relative bg-white w-full rounded-[2.5rem] shadow-2xl p-10 animate-in zoom-in-95 duration-300", onSecondaryConfirm ? "max-w-2xl" : "max-w-lg")}>
+            <div className={cn("relative bg-white modal-panel rounded-[2.5rem] shadow-2xl p-10 animate-in zoom-in-95 duration-300")}>
                 <button
                     onClick={onClose}
                     className="absolute top-8 right-8 text-slate-400 hover:text-slate-600 transition-colors"
