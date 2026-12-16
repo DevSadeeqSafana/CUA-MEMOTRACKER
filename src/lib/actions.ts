@@ -1,5 +1,6 @@
 'use server';
 
+import { createNotification, pushNotification } from './notify';
 import { auth } from '@/auth';
 import pool, { query } from './db';
 import { UserFacingError, friendlyError, NOT_AUTHORIZED_MESSAGE } from './errors';
@@ -222,10 +223,7 @@ async function sendMemoToAccountant(memoId: number, senderId: number | string, d
         VALUES (?, ?, 'To')
     `, [memoId, accountantId]);
 
-    await query(`
-        INSERT INTO notifications (user_id, memo_id, message)
-        VALUES (?, ?, ?)
-    `, [accountantId, memoId, [
+    await createNotification(accountantId, memoId, [
         `${sender_name} approved the memo "${title}" and sent it to you for processing.`,
         details?.approvedK != null
             ? (details.requestedK != null && details.approvedK < details.requestedK
@@ -233,7 +231,7 @@ async function sendMemoToAccountant(memoId: number, senderId: number | string, d
                 : `Approved amount: ${nairaText(details.approvedK)}.`)
             : '',
         details?.remark ? `Remark: ${commentToPlainText(details.remark).replace(/\s*\n\s*/g, ' ')}` : '',
-    ].filter(Boolean).join(' ')]);
+    ].filter(Boolean).join(' '));
 }
 
 // An approver-group member sends a memo to the Accountant outside the approval step:
@@ -295,12 +293,9 @@ export async function sendReceivedMemoToAccountant(memoId: number, input?: Accou
         // a tagged member's approval may come while the memo is still in review
         const approverName = await getUserFullName(userId);
         const creatorRows = await query('SELECT created_by, title FROM memos WHERE id = ?', [memoId]) as any[];
-        await query(
-            'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-            [creatorRows[0].created_by, memoId, afterDistribution
+        await createNotification(creatorRows[0].created_by, memoId, afterDistribution
                 ? `${approverName} gave final approval to your memo "${creatorRows[0].title}" and sent it to the Accountant for processing.`
-                : `${approverName} approved your memo "${creatorRows[0].title}" and sent it to the Accountant for processing.`]
-        );
+                : `${approverName} approved your memo "${creatorRows[0].title}" and sent it to the Accountant for processing.`);
         await sendMemoNotificationEmail(memoId, 'SENT_TO_ACCOUNTANT', { approverName, stage: afterDistribution ? 'final' : 'approver' });
 
         revalidatePath(`/dashboard/memos/${memo.uuid}`);
@@ -505,10 +500,7 @@ export async function createMemo(data: FormData, isDraft: boolean) {
                 );
 
                 await query('UPDATE memos SET status = "Line Manager Review" WHERE id = ?', [memoId]);
-                await query(
-                    'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-                    [managerId, memoId, `A new memo "${title}" requires your validation.`]
-                );
+                await createNotification(managerId, memoId, `A new memo "${title}" requires your validation.`);
                 
                 // Trigger email notification to the manager
                 await sendMemoNotificationEmail(memoId, 'SUBMITTED');
@@ -603,25 +595,16 @@ export async function approveMemo(memoId: number, approvalId: number, comments: 
 
             const message = `${memoDetails[0].creator_name}'s memo "${memoDetails[0].title}" has been reviewed. Your final decision is required.`;
 
-            await query(
-                'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-                [nextSteps[0].approver_id, memoId, message]
-            );
+            await createNotification(nextSteps[0].approver_id, memoId, message);
 
             // Tell the creator which approval this was. A Line Manager's
             // approval (step 1) only validates the submission.
             if (sendToAccountant) {
                 const approverName = await getUserFullName(session.user.id!);
-                await query(
-                    'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-                    [creatorId, memoId, `${approverName} approved your memo "${memoTitle}" and sent it to the Accountant for processing.`]
-                );
+                await createNotification(creatorId, memoId, `${approverName} approved your memo "${memoTitle}" and sent it to the Accountant for processing.`);
                 await sendMemoNotificationEmail(memoId, 'SENT_TO_ACCOUNTANT', { approverName, stage: 'approver' });
             } else if (stepOrder === 1) {
-                await query(
-                    'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-                    [creatorId, memoId, `Your memo "${memoTitle}" has been validated by your Line Manager (not final approval) and is awaiting further approval.`]
-                );
+                await createNotification(creatorId, memoId, `Your memo "${memoTitle}" has been validated by your Line Manager (not final approval) and is awaiting further approval.`);
                 await sendMemoNotificationEmail(memoId, 'APPROVED_BY_LM');
             }
         } else {
@@ -639,10 +622,7 @@ export async function approveMemo(memoId: number, approvalId: number, comments: 
                 ? `Your memo "${memoTitle}" has received final approval and has been sent to its recipients.`
                 : `Your memo "${memoTitle}" has been validated by your Line Manager (not final approval) and sent to its recipients.`;
 
-            await query(
-                'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-                [creatorId, memoId, creatorMessage]
-            );
+            await createNotification(creatorId, memoId, creatorMessage);
 
             // Notify all recipients
             const recipients = await query('SELECT recipient_id FROM memo_recipients WHERE memo_id = ?', [memoId]) as any[];
@@ -664,10 +644,7 @@ export async function approveMemo(memoId: number, approvalId: number, comments: 
             // ------------------------------------------------
 
             for (const recipient of recipients) {
-                await query(
-                    'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-                    [recipient.recipient_id, memoId, `New internal memo: "${memo[0].title}" has been distributed.`]
-                );
+                await createNotification(recipient.recipient_id, memoId, `New internal memo: "${memo[0].title}" has been distributed.`);
             }
 
             // Trigger email notification for distribution
@@ -716,10 +693,7 @@ export async function rejectMemo(memoId: number, approvalId: number, comments?: 
         await query('UPDATE memos SET status = "Draft" WHERE id = ?', [memoId]);
 
         const memo = await query('SELECT created_by, title FROM memos WHERE id = ?', [memoId]) as any[];
-        await query(
-            'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-            [memo[0].created_by, memoId, `Your memo "${memo[0].title}" was rejected by the review committee.`]
-        );
+        await createNotification(memo[0].created_by, memoId, `Your memo "${memo[0].title}" was rejected by the review committee.`);
 
         // Trigger email notification for rejection
         await sendMemoNotificationEmail(memoId, 'REJECTED', { comments });
@@ -781,10 +755,7 @@ export async function acknowledgeMemo(memoId: number) {
             `, [session.user.id]) as any[];
             const actorName = userRows.length > 0 ? userRows[0].full_name : session.user.name;
 
-            await query(
-                'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-                [memo.created_by, memoId, `${actorName} has ${actionText} your memo "${memo.title}".`]
-            );
+            await createNotification(memo.created_by, memoId, `${actorName} has ${actionText} your memo "${memo.title}".`);
         }
 
         revalidatePath(`/dashboard/memos/${memoId}`);
@@ -1578,6 +1549,9 @@ export async function updateMemoRouting(
         connection.release();
     }
 
+    // Saved inside the transaction; the pop-up goes out only once it is committed
+    if (notification) pushNotification(notification.creatorId, memoId, notification.message);
+
     if (memoUuid) revalidatePath(`/dashboard/memos/${memoUuid}`);
     revalidatePath('/dashboard');
     revalidatePath('/dashboard/tasks');
@@ -1664,10 +1638,7 @@ export async function forwardMemoConsultation(
         if (memoRows.length > 0) {
             const fileNote = files.length > 0 ? ` (${files.length} attachment${files.length === 1 ? '' : 's'})` : '';
             for (const toUserId of recipients) {
-                await query(
-                    'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-                    [toUserId, memoId, `${session.user.name} has forwarded the memo "${memoRows[0].title}" to you for your input${fileNote}. Please review and respond.`]
-                );
+                await createNotification(toUserId, memoId, `${session.user.name} has forwarded the memo "${memoRows[0].title}" to you for your input${fileNote}. Please review and respond.`);
             }
         }
 
@@ -1733,14 +1704,9 @@ export async function respondToConsultation(
 
         const memoRows = await query('SELECT title FROM memos WHERE id = ?', [memoId]) as any[];
         if (memoRows.length > 0) {
-            await query(
-                'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-                [
-                    toUserId,
+            await createNotification(toUserId,
                     memoId,
-                    `${session.user.name} has responded to your consultation request on memo "${memoRows[0].title}".`
-                ]
-            );
+                    `${session.user.name} has responded to your consultation request on memo "${memoRows[0].title}".`);
         }
 
         revalidatePath(`/dashboard/memos/${memoId}`);
@@ -2142,10 +2108,7 @@ export async function postMemoReply(memoId: number, input: PostMemoReplyInput) {
         const fileCount = newFiles.length + keptFiles.length;
         const fileNote = fileCount > 0 ? ` (${fileCount} attachment${fileCount === 1 ? '' : 's'})` : '';
         for (const id of recipientIds) {
-            await query(
-                'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-                [id, memoId, `${authorName} ${verb} the memo "${memo.title}" and included you.${fileNote}`]
-            );
+            await createNotification(id, memoId, `${authorName} ${verb} the memo "${memo.title}" and included you.${fileNote}`);
         }
 
         const namesOf = (type: ReplyRecipientType) => recipientIds.filter(id => typeByUser.get(id) === type).map(id => nameById.get(id));
@@ -2391,10 +2354,7 @@ export async function updateDraftMemo(memoId: number, data: FormData, submitNow:
                     [memoId, managerId, 1, 'Pending']
                 );
                 await query('UPDATE memos SET status = "Line Manager Review" WHERE id = ?', [memoId]);
-                await query(
-                    'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-                    [managerId, memoId, `A new memo "${title}" requires your validation.`]
-                );
+                await createNotification(managerId, memoId, `A new memo "${title}" requires your validation.`);
 
                 // Trigger email notification to the manager
                 await sendMemoNotificationEmail(memoId, 'SUBMITTED');
@@ -2497,10 +2457,7 @@ export async function updateRejectedMemo(memoId: number, data: FormData, submitN
                     [memoId, managerId, 1, 'Pending']
                 );
                 await query('UPDATE memos SET status = "Line Manager Review" WHERE id = ?', [memoId]);
-                await query(
-                    'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-                    [managerId, memoId, `The revised memo "${title}" has been resubmitted for your review.`]
-                );
+                await createNotification(managerId, memoId, `The revised memo "${title}" has been resubmitted for your review.`);
 
                 // Trigger email notification to the manager for resubmission
                 await sendMemoNotificationEmail(memoId, 'RESUBMITTED');
@@ -2604,10 +2561,7 @@ export async function reviseMemoContent(memoId: number, data: FormData) {
         notifyIds.delete(userId);
 
         for (const id of notifyIds) {
-            await query(
-                'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-                [id, memoId, `${session.user.name} has updated the memo "${title}" in response to the input requested.`]
-            );
+            await createNotification(id, memoId, `${session.user.name} has updated the memo "${title}" in response to the input requested.`);
         }
 
         revalidatePath(`/dashboard/memos/${memo.uuid}`);
@@ -2756,14 +2710,9 @@ export async function addAttachmentToMemo(memoId: number, data: FormData) {
 
         const fileNames = addedFiles.map(f => f.name).join(', ');
         for (const targetId of notifyUserIds) {
-            await query(
-                'INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)',
-                [
-                    targetId,
+            await createNotification(targetId,
                     memoId,
-                    `${userName} (${userRole}) attached ${addedFiles.length} document(s) (${fileNames}) to memo "${memo.title}".`
-                ]
-            );
+                    `${userName} (${userRole}) attached ${addedFiles.length} document(s) (${fileNames}) to memo "${memo.title}".`);
         }
 
         revalidatePath(`/dashboard/memos/${memo.uuid}`);
@@ -3215,6 +3164,7 @@ export async function updateFinanceMemoProcessingStatus(processingId: number, in
         }
 
         await connection.commit();
+        pushNotification(record.created_by, record.memo_id, message);
 
         revalidatePath('/dashboard/accountant');
         revalidatePath('/dashboard/vendors');

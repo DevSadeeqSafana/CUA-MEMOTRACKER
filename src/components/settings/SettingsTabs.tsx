@@ -21,6 +21,7 @@ import { cn } from '@/lib/utils';
 import { changePassword } from '@/lib/actions';
 import toast from 'react-hot-toast';
 import ApproverSettings from './ApproverSettings';
+import PushNotificationToggle from './PushNotificationToggle';
 
 interface SettingsTabsProps {
     user: any;
@@ -245,6 +246,7 @@ export default function SettingsTabs({ user, roles }: SettingsTabsProps) {
 
                 {activeTab === 'notifications' && (
                     <div className="space-y-4">
+                        <PushNotificationToggle />
                         {[
                             { label: 'Email Alerts', description: 'Receive memo updates via university email.', active: true },
                             { label: 'In-System Notifications', description: 'Visible alerts when logged into the dashboard.', active: true },

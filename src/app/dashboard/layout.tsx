@@ -6,6 +6,7 @@ import UserMenu from '@/components/layout/UserMenu';
 import ServiceWorkerRegister from '@/components/pwa/ServiceWorkerRegister';
 import InstallPrompt from '@/components/pwa/InstallPrompt';
 import OfflineStatus from '@/components/pwa/OfflineStatus';
+import EnableNotificationsPrompt from '@/components/pwa/EnableNotificationsPrompt';
 
 export default async function DashboardLayout({
     children,
@@ -64,6 +65,7 @@ export default async function DashboardLayout({
             {/* Installable app: updates, and the install suggestion on phones and tablets */}
             <ServiceWorkerRegister userId={session?.user?.id ?? null} />
             <InstallPrompt />
+            <EnableNotificationsPrompt userId={session?.user?.id ?? null} />
         </div>
     );
 }

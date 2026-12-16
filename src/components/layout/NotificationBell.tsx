@@ -15,7 +15,12 @@ export default function NotificationBell() {
     const fetchNotifications = async () => {
         const data = await getNotifications();
         setNotifications(data);
-        setUnreadCount(data.filter(n => !n.is_read).length);
+        const unread = data.filter(n => !n.is_read).length;
+        setUnreadCount(unread);
+        // Unread count on the installed app's icon, where the device supports it
+        if ('setAppBadge' in navigator) {
+            (unread > 0 ? navigator.setAppBadge(unread) : navigator.clearAppBadge()).catch(() => {});
+        }
     };
 
     // Every 60 seconds while the tab is visible; opening the bell refreshes too

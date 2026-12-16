@@ -49,6 +49,7 @@
     "react-hot-toast": "^2.6.0",
     "react-pdf-html": "^2.1.5",
     "tailwind-merge": "^3.4.0",
+    "web-push": "^4.0.0",
     "zod": "^4.3.6"
   },
   "devDependencies": {
@@ -58,6 +59,7 @@
     "@types/nodemailer": "^8.0.1",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "@types/web-push": "^3.6.4",
     "eslint": "^9",
     "eslint-config-next": "16.1.5",
     "tailwindcss": "^4",

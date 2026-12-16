@@ -1,5 +1,6 @@
 'use server';
 
+import { createNotification } from './notify';
 import { auth } from '@/auth';
 import pool, { query } from '@/lib/db';
 import { revalidatePath } from 'next/cache';
@@ -177,7 +178,7 @@ async function notifyFinance(memoId: number, message: string, exceptUserId: numb
         }
         for (const r of rows) {
             if (Number(r.user_id) === exceptUserId) continue;
-            await query('INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)', [r.user_id, memoId, message]);
+            await createNotification(r.user_id, memoId, message);
         }
     } catch (e) {
         console.error('notifyFinance (imprest) error:', e);
@@ -186,7 +187,7 @@ async function notifyFinance(memoId: number, message: string, exceptUserId: numb
 
 async function notifyUser(userId: number, memoId: number, message: string) {
     try {
-        await query('INSERT INTO notifications (user_id, memo_id, message) VALUES (?, ?, ?)', [userId, memoId, message]);
+        await createNotification(userId, memoId, message);
     } catch (e) {
         console.error('notifyUser (imprest) error:', e);
     }
