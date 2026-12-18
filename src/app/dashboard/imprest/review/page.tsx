@@ -62,7 +62,7 @@ export default async function ImprestReviewPage() {
                                         {i.holderName}{i.department ? ` · ${i.department}` : ''} · <span className="font-mono">{i.reference || '—'}</span>
                                     </p>
                                 </div>
-                                <div className="flex items-center gap-4 text-[11px] font-bold">
+                                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-bold">
                                     <span className="text-emerald-700">Given {formatNGN(i.given)}</span>
                                     <span className="text-rose-700">Approved {formatNGN(i.spent)}</span>
                                     <Link href={`/dashboard/imprest/${i.id}`} className="inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-widest text-[#1a5aa6] hover:underline">

@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { FileDown, FileSpreadsheet, Filter } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { MobileCard, MobileCardList } from '@/components/ui/MobileCard';
 import type { HeadsReport } from '@/lib/imprest-heads-report';
 
 // Individual Expenses Head Report on the Imprest page, as in the Accountant's template
@@ -73,7 +74,7 @@ export default function ImprestHeadsReportSection({
                 </div>
             </form>
 
-            <div className="overflow-x-auto">
+            <div className="hidden lg:block print:block overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                     <thead className="bg-[#0b2a5b]">
                         <tr>
@@ -123,6 +124,62 @@ export default function ImprestHeadsReportSection({
                         </tr>
                     </tfoot>
                 </table>
+            </div>
+
+            {/* Phones and tablets: a heading per section, one card per expense head with its semester amounts */}
+            <div className="lg:hidden print:hidden">
+                {sections.map(sec => (
+                    <section key={sec.key} className="border-b border-slate-200">
+                        <div className="flex items-baseline justify-between gap-3 bg-[#dbe8f7] px-4 py-2.5">
+                            <p className="min-w-0 text-xs font-black text-[#0b2a5b] break-words">{sec.key}. {sec.title}</p>
+                            <p className="shrink-0 text-xs font-black text-[#0b2a5b]">{naira(sec.total)}</p>
+                        </div>
+                        <MobileCardList>
+                            {sec.rows.map(r => (
+                                <MobileCard
+                                    key={r.sn}
+                                    eyebrow={`No. ${r.sn}`}
+                                    title={r.head}
+                                    badge={<>
+                                        <span className={cn('text-xs font-black', r.total === 0 ? 'text-slate-300' : 'text-[#0b2a5b]')}>{naira(r.total)}</span>
+                                        <span className="text-[10px] font-bold text-slate-400">{r.percent.toFixed(1)}% of total</span>
+                                    </>}
+                                    fields={semHeads.map((h, i) => ({
+                                        label: h.top,
+                                        value: money(r.bySemester[i] ?? 0),
+                                        tone: (r.bySemester[i] ?? 0) === 0 ? 'muted' as const : 'default' as const,
+                                    }))}
+                                />
+                            ))}
+                            <MobileCard
+                                highlight
+                                className="bg-[#c5daf2]/60"
+                                title={`Total ${sec.title} (${sec.key})`}
+                                badge={<span className="text-[10px] font-bold text-slate-500">{sec.percent.toFixed(1)}%</span>}
+                                fields={[
+                                    ...semHeads.map((h, i) => ({ label: h.top, value: money(sec.bySemester[i] ?? 0) })),
+                                    { label: 'Total', value: naira(sec.total), tone: 'strong' as const },
+                                ]}
+                            />
+                        </MobileCardList>
+                    </section>
+                ))}
+                <div className="bg-[#0b2a5b] px-4 py-3.5 text-white">
+                    <div className="flex items-baseline justify-between gap-3">
+                        <p className="min-w-0 text-xs font-black break-words">Grand Total ({sections.map(x => x.key).join(' + ')})</p>
+                        <p className="shrink-0 text-sm font-black">{naira(grand.total)}</p>
+                    </div>
+                    {semHeads.length > 0 && (
+                        <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1.5">
+                            {semHeads.map((h, i) => (
+                                <div key={h.key}>
+                                    <dt className="text-[10px] font-bold uppercase tracking-wider text-blue-200">{h.top}</dt>
+                                    <dd className="text-xs font-bold">{money(grand.bySemester[i] ?? 0)}</dd>
+                                </div>
+                            ))}
+                        </dl>
+                    )}
+                </div>
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 p-5">

@@ -1,4 +1,5 @@
 import { auth } from '@/auth';
+import { MobileCard, MobileCardList } from '@/components/ui/MobileCard';
 import { query } from '@/lib/db';
 import { notFound } from 'next/navigation';
 import {
@@ -812,7 +813,7 @@ export default async function MemoDetailsPage({
                                 </div>
 
                                 <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm overflow-hidden">
-                                    <div className="overflow-x-auto">
+                                    <div className="hidden lg:block print:block overflow-x-auto">
                                         <table className="w-full text-left">
                                             <thead>
                                                 <tr className="border-b border-slate-100">
@@ -882,6 +883,47 @@ export default async function MemoDetailsPage({
                                             </tfoot>
                                         </table>
                                     </div>
+
+                                    {/* Phones and tablets: one card per line item */}
+                                    <MobileCardList className="-m-4">
+                                        {budgetItems.map((item, idx) => {
+                                            const match = (item.description || '').match(/^\[(.*?)\]\s*(.*)$/);
+                                            const itemCat = match ? match[1] : null;
+                                            const itemDesc = match ? match[2] : item.description;
+                                            const money = (v: any) => `₦${parseFloat(v).toLocaleString(undefined, { minimumFractionDigits: 2 })}`;
+                                            return (
+                                                <MobileCard
+                                                    key={idx}
+                                                    title={item.name}
+                                                    subtitle={itemDesc || undefined}
+                                                    badge={itemCat ? (
+                                                        <span className="px-2 py-0.5 rounded text-[8px] font-black uppercase tracking-wider bg-emerald-50 text-emerald-700 border border-emerald-100">{itemCat}</span>
+                                                    ) : undefined}
+                                                    fields={[
+                                                        ...(item.vendor_name ? [{ label: 'Vendor', value: `${item.vendor_name}${Number(item.vendor_is_active) === 0 ? ' (deactivated)' : ''}`, wide: true }] : []),
+                                                        { label: 'Qty × unit', value: `${item.quantity} × ${money(item.amount)}` },
+                                                        { label: 'Subtotal', value: money(item.total), tone: 'strong' as const, numeric: true },
+                                                    ]}
+                                                    footer={item.attachment_path ? (
+                                                        <a
+                                                            href={item.attachment_path}
+                                                            target="_blank"
+                                                            rel="noopener noreferrer"
+                                                            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 text-blue-600 rounded-lg text-[10px] font-black uppercase tracking-widest border border-blue-100"
+                                                        >
+                                                            <Paperclip size={12} />
+                                                            View document
+                                                        </a>
+                                                    ) : undefined}
+                                                />
+                                            );
+                                        })}
+                                        <MobileCard
+                                            highlight
+                                            title="Aggregate total"
+                                            badge={<span className="text-sm font-black text-emerald-600">₦{budgetGrandTotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>}
+                                        />
+                                    </MobileCardList>
                                 </div>
                             </div>
                         )}

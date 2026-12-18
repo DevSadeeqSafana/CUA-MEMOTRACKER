@@ -7,6 +7,7 @@ import { Parser } from 'json2csv';
 import toast from 'react-hot-toast';
 import { cn, formatDate } from '@/lib/utils';
 import ReportModal from '@/components/reports/ReportModal';
+import { MobileCard, MobileCardList } from '@/components/ui/MobileCard';
 import type { ImprestHolderRow, ImprestRecord, ImprestReport } from '@/lib/imprest';
 
 const formatNGN = (v: number) => `₦${v.toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -25,7 +26,7 @@ export function ImprestBreakdown({ imprest }: { imprest: ImprestRecord }) {
                 </div>
                 <p className="text-[11px] font-bold text-emerald-700">Balance in hand {formatNGN(imprest.balance)}</p>
             </div>
-            <div className="overflow-x-auto">
+            <div className="hidden lg:block print:block overflow-x-auto">
                 <table className="w-full text-left">
                     <thead>
                         <tr>
@@ -76,6 +77,46 @@ export function ImprestBreakdown({ imprest }: { imprest: ImprestRecord }) {
                     </tfoot>
                 </table>
             </div>
+            <MobileCardList>
+                {imprest.releases.length === 0 && (
+                    <li className="rounded-2xl border border-dashed border-slate-300 bg-white px-4 py-3 text-xs font-medium italic text-slate-400">No money released yet</li>
+                )}
+                {imprest.releases.map(r => (
+                    <MobileCard
+                        key={`r${r.id}`}
+                        className="bg-emerald-50/40 py-3"
+                        title="Amount given"
+                        subtitle={<>{formatDate(r.date)} · <span className="font-mono">{r.voucher}</span></>}
+                        badge={<span className="text-xs font-black text-emerald-700">{formatNGN(r.amount)}</span>}
+                    />
+                ))}
+                {imprest.expenses.map(e => (
+                    <MobileCard
+                        key={`e${e.id}`}
+                        className="py-3"
+                        eyebrow={e.category}
+                        title={e.description}
+                        subtitle={<>{day(e.date)}{e.receiptRef ? ` · Receipt ${e.receiptRef}` : ''}</>}
+                        badge={<>
+                            <span className={cn('text-xs font-black', e.status === 'Approved' ? 'text-rose-700' : e.status === 'Pending' ? 'text-amber-600' : 'text-slate-300 line-through')}>{formatNGN(e.amount)}</span>
+                            {e.status !== 'Approved' && (
+                                <span className={cn('text-[9px] font-black uppercase tracking-widest px-1.5 py-0.5 rounded border', e.status === 'Pending' ? 'bg-amber-50 border-amber-200 text-amber-700' : 'bg-rose-50 border-rose-200 text-rose-700')}>
+                                    {e.status === 'Pending' ? 'Awaiting review' : 'Rejected'}
+                                </span>
+                            )}
+                        </>}
+                    />
+                ))}
+                <MobileCard
+                    highlight
+                    title="Total"
+                    fields={[
+                        { label: 'Given', value: formatNGN(imprest.given), tone: 'paid' },
+                        { label: 'Spent', value: formatNGN(imprest.spent), tone: 'danger', numeric: true },
+                        ...(imprest.pending > 0 ? [{ label: 'Awaiting review', value: formatNGN(imprest.pending), wide: true }] : []),
+                    ]}
+                />
+            </MobileCardList>
         </div>
     );
 }
@@ -138,7 +179,8 @@ export default function ImprestReportTable({ report }: { report: ImprestReport }
                     No memo has been marked as imprest yet. The Accountant can mark one in the Finance Queue.
                 </p>
             ) : (
-                <div className="overflow-x-auto">
+                <>
+                <div className="hidden lg:block print:block overflow-x-auto">
                     <table className="w-full text-left">
                         <thead className="bg-slate-50/60">
                             <tr>
@@ -176,6 +218,41 @@ export default function ImprestReportTable({ report }: { report: ImprestReport }
                         </tfoot>
                     </table>
                 </div>
+                <MobileCardList>
+                    {holders.map(h => (
+                        <MobileCard
+                            key={h.holderId}
+                            title={
+                                <button type="button" onClick={() => setOpen(h)} className="text-left underline decoration-slate-300 underline-offset-2">
+                                    {h.holderName}
+                                </button>
+                            }
+                            subtitle={<>{h.department || 'No department'} · {h.imprests.length} imprest{h.imprests.length === 1 ? '' : 's'}</>}
+                            fields={[
+                                { label: 'Given', value: formatNGN(h.given), tone: 'paid' },
+                                { label: 'Spent (approved)', value: formatNGN(h.spent), tone: 'danger', numeric: true },
+                                { label: 'Awaiting review', value: formatNGN(h.pending), tone: h.pending > 0 ? 'default' : 'muted' },
+                                { label: 'Balance', value: formatNGN(h.balance), tone: h.balance > 0 ? 'strong' : 'muted', numeric: true },
+                            ]}
+                            footer={
+                                <button type="button" onClick={() => setOpen(h)} className="text-[11px] font-bold text-[#1a5aa6]">
+                                    See what was given and spent →
+                                </button>
+                            }
+                        />
+                    ))}
+                    <MobileCard
+                        highlight
+                        title={`Total (${holders.length} holder${holders.length === 1 ? '' : 's'}, ${totals.imprests} imprest${totals.imprests === 1 ? '' : 's'})`}
+                        fields={[
+                            { label: 'Given', value: formatNGN(totals.given), tone: 'paid' },
+                            { label: 'Spent', value: formatNGN(totals.spent), tone: 'danger', numeric: true },
+                            { label: 'Awaiting review', value: formatNGN(totals.pending) },
+                            { label: 'Balance', value: formatNGN(totals.balance), tone: 'strong', numeric: true },
+                        ]}
+                    />
+                </MobileCardList>
+                </>
             )}
 
             {open && (

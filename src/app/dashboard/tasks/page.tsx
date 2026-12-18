@@ -142,6 +142,7 @@ export default async function MemoCenterPage({
                 ...m,
                 folder: 'actions',
                 is_unread: true,
+                read_state: 'action',
                 is_starred: m.priority === 'High',
                 action_type: 'Approval'
             });
@@ -157,6 +158,7 @@ export default async function MemoCenterPage({
                 ...m,
                 folder: 'actions',
                 is_unread: true,
+                read_state: 'action',
                 is_starred: m.priority === 'High',
                 action_type: 'Consultation',
                 forwarded_by: m.forwarded_by
@@ -173,6 +175,8 @@ export default async function MemoCenterPage({
                 ...m,
                 folder: 'inbox',
                 is_unread: m.acknowledged_at === null,
+                // new: never opened; opened: read but not acknowledged; done: acknowledged
+                read_state: m.read_at === null ? 'new' : m.acknowledged_at === null ? 'opened' : 'done',
                 is_starred: m.priority === 'High',
                 action_type: null
             });
@@ -187,12 +191,14 @@ export default async function MemoCenterPage({
             existing.has_reply = true;
             existing.replied_at = m.replied_at;
             existing.is_unread = existing.is_unread || unread;
+            if (unread) existing.read_state = 'new';
         } else if (!memoIdsSeen.has(`reply-${m.id}`)) {
             memoIdsSeen.add(`reply-${m.id}`);
             unifiedMemos.push({
                 ...m,
                 folder: 'inbox',
                 is_unread: unread,
+                read_state: unread ? 'new' : 'done',
                 is_starred: m.priority === 'High',
                 action_type: null,
                 has_reply: true
@@ -210,6 +216,7 @@ export default async function MemoCenterPage({
                 ...m,
                 folder: folderType,
                 is_unread: false,
+                read_state: 'done',
                 is_starred: m.priority === 'High',
                 action_type: null
             });
@@ -225,6 +232,7 @@ export default async function MemoCenterPage({
                 ...m,
                 folder: 'decided',
                 is_unread: false,
+                read_state: 'done',
                 is_starred: m.priority === 'High',
                 action_type: null
             });
